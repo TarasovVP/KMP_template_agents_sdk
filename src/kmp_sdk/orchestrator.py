@@ -96,6 +96,7 @@ class Pipeline:
         if self.returns[role] >= self.max_returns:
             return False
         self.returns[role] += 1
+        self.record.log(f"retry {self.returns[role]}/{self.max_returns} for {role}")
         return True
 
     def _agent_task(self, role: str, task: str, feedback: str | None) -> str:
@@ -290,14 +291,16 @@ class Pipeline:
         return outcome
 
 
-async def execute(task: str, dry_run: bool = False, parallel: bool = True, root: Path = config.ROOT):
+async def execute(task: str, dry_run: bool = False, parallel: bool = True, root: Path = config.ROOT,
+                  progress=None):
     """A whole run with the real agents and ONE orchestrator MCP session. Returns (record, pipeline, outcome)."""
     from functools import partial
 
     from .agents import run_agent
     from .mcp_client import OrchestratorSession
 
-    record = RunRecord(task, {"dry_run": dry_run, "parallel": parallel}, root / "runs")
+    record = RunRecord(task, {"dry_run": dry_run, "parallel": parallel}, root / "runs", progress=progress)
+    record.log(f"run record: {record.path}")
     async with OrchestratorSession(root) as session:
         pipeline = Pipeline(session, partial(run_agent, root=root), record, root, parallel)
         outcome = await pipeline.run(task, dry_run)

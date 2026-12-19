@@ -10,8 +10,48 @@ def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
+def describe_end(step: dict) -> str:
+    """One short line about a finished step, for the progress output (never read back by anything)."""
+    name, result = step["name"], step.get("result") or {}
+    seconds = (datetime.fromisoformat(step["ended"]) - datetime.fromisoformat(step["started"])).total_seconds()
+    took = f"{seconds:.0f}s"
+    if step.get("error"):
+        return f"FAILED after {took}: {step['error']}"
+    run = result.get("run") or {}
+    cost = f", ${run['total_cost_usd']:.3f}" if run.get("total_cost_usd") is not None else ""
+    if name == "plan":
+        return f"done in {took}{cost}"
+    if name.startswith("agent:"):
+        report = result.get("report") or {}
+        return f"{report.get('status')} in {took}{cost}, {run.get('num_turns')} turns, verification: " \
+               f"{str(result.get('verification'))[:100]}"
+    if name == "build_all":
+        failed = [p["name"] for p in result.get("projects", []) if not p.get("ok")]
+        errors = sum(len(p.get("errors") or []) for p in result.get("projects", []))
+        return f"ok in {took}" if result.get("ok") else f"FAILED in {took}: {', '.join(failed)} ({errors} errors)"
+    if name == "propagate":
+        return f"{'ok' if result.get('ok') else 'FAILED'} in {took}"
+    if name.startswith("commit:"):
+        if result.get("refused"):
+            return f"REFUSED: {str(result['refused']).splitlines()[0][:120]}"
+        return f"{'committed ' + str(result.get('commit')) if result.get('ok') else 'failed'} ({took})"
+    if name == "preflight":
+        dirty = result.get("dirty")
+        return "clean" if not dirty else f"DIRTY: {sorted(dirty)}"
+    return f"done in {took}"
+
+
+def describe_start(name: str, input_data: dict) -> str:
+    if name.startswith("agent:") and input_data.get("feedback"):
+        return "start (with feedback)"
+    if name.startswith("commit:"):
+        return f"start ({len(input_data.get('paths', []))} paths)"
+    return "start"
+
+
 class RunRecord:
-    def __init__(self, task: str, flags: dict, runs_dir: Path):
+    def __init__(self, task: str, flags: dict, runs_dir: Path, progress=None):
+        self.progress = progress   # optional callable(str); lines for a human, not part of the record
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.dir = runs_dir / stamp
         n = 1
@@ -35,6 +75,7 @@ class RunRecord:
         step = {"name": name, "started": now(), "ended": None, "input": input_data, "result": None}
         self.data["steps"].append(step)
         self.save()
+        self.log(f"{name}: {describe_start(name, input_data)}")
         try:
             yield step
         except BaseException as error:
@@ -43,6 +84,15 @@ class RunRecord:
         finally:
             step["ended"] = now()
             self.save()
+            self.log(f"{name}: {describe_end(step)}")
+
+    def log(self, message: str) -> None:
+        """Progress line with a time stamp; a failing printer never affects the run."""
+        if self.progress:
+            try:
+                self.progress(f"[{datetime.now().strftime('%H:%M:%S')}] {message}")
+            except Exception:
+                pass
 
     def set_plan(self, plan: dict) -> None:
         self.data["plan"] = plan
@@ -52,3 +102,5 @@ class RunRecord:
         self.data["outcome"] = outcome
         self.data["ended"] = now()
         self.save()
+        detail = f" ({outcome['reason']}: {str(outcome.get('detail', ''))[:300]})" if outcome.get("reason") else ""
+        self.log(f"OUTCOME: {outcome.get('status')}{detail}")

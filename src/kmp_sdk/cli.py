@@ -22,7 +22,16 @@ def cmd_agent(args) -> int:
 
 def cmd_run(args) -> int:
     from .orchestrator import execute
-    record, pipeline, outcome = asyncio.run(execute(args.task, dry_run=args.dry_run, parallel=args.parallel))
+    def progress(line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+
+    try:
+        record, pipeline, outcome = asyncio.run(
+            execute(args.task, dry_run=args.dry_run, parallel=args.parallel, progress=progress))
+    except KeyboardInterrupt:
+        progress("INTERRUPTED (Ctrl+C): the run was cancelled; its record has no outcome and the clones may hold "
+                 "uncommitted agent edits")
+        return 130
     if pipeline.plan is not None:
         print("PLAN:\n" + json.dumps(pipeline.plan.to_dict(), indent=2, ensure_ascii=False))
     print("OUTCOME: " + json.dumps(outcome, indent=2, ensure_ascii=False))

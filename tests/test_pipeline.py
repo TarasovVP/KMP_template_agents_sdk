@@ -307,3 +307,54 @@ def test_propagation_artifacts_in_ios_are_not_dirt(env):
     assert run(pipe)["reason"] == "dirty_start"
     session, runner, _, pipe = env(make_plan(platforms=("web",)), dirty={"android": dict(artifacts)})
     assert run(pipe)["reason"] == "dirty_start"                # only ios has such artifacts
+
+
+def test_progress_lines(env, tmp_path):
+    import re
+    err = [{"file": "A.kt", "line": 7, "message": "boom"}]
+    session, runner, record, pipe = env(make_plan(shared="x", platforms=("android",)), builds=[{"android": err}])
+    lines = []
+    record.progress = lines.append
+    outcome = run(pipe)
+    assert outcome["status"] == "committed"
+    assert all(re.match(r"\[\d\d:\d\d:\d\d\] ", line) for line in lines)
+    text = "\n".join(lines)
+    for needle in ("preflight: start", "plan: start", "plan: done", "agent:shared: start", "agent:shared: done",
+                   "propagate: ok", "agent:android: start", "build_all: FAILED", "android (1 errors)",
+                   "retry 1/2 for android", "agent:android: start (with feedback)", "build_all: ok",
+                   "commit:shared: start", "commit:shared: committed c_shared", "OUTCOME: committed"):
+        assert needle in text, needle
+    # start comes before finish, and the order follows the pipeline
+    assert text.index("plan: start") < text.index("plan: done") < text.index("agent:shared: start")
+    assert text.index("build_all: FAILED") < text.index("retry 1/2") < text.rindex("build_all: ok")
+
+
+def test_progress_does_not_change_the_record_or_the_run(env):
+    def shape(record):
+        return ([s["name"] for s in record.data["steps"]], record.data["outcome"]["status"], record.data["plan"])
+    err = [{"file": "A.kt", "line": 7, "message": "boom"}]
+    a = env(make_plan(platforms=("android", "web")), builds=[{"android": err}])
+    b = env(make_plan(platforms=("android", "web")), builds=[{"android": err}])
+    b[2].progress = lambda line: 1 / 0          # a broken printer must not matter either
+    run(a[3]), run(b[3])
+    assert shape(a[2]) == shape(b[2])
+    assert a[0].names() == b[0].names()
+
+
+def test_progress_reports_stops(env):
+    session, runner, record, pipe = env(make_plan(), behaviors={"ios": {"always": "blocked"}})
+    lines = []
+    record.progress = lines.append
+    run(pipe)
+    assert "OUTCOME: stopped (blocked: ios: ios summary)" in "\n".join(lines)
+    assert any("agent:ios: blocked in" in line for line in lines)
+
+
+def test_cli_interrupt_prints_and_exits_130(monkeypatch, capsys):
+    from kmp_sdk import cli, orchestrator
+
+    async def boom(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(orchestrator, "execute", boom)
+    assert cli.main(["run", "task"]) == 130
+    assert "INTERRUPTED" in capsys.readouterr().err
