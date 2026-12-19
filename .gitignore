@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+.idea/
+logs/
+reports/
+runs/
+# the five project clones (created by hand, see README)
+KMP_template_android/
+KMP_template_desktop/
+KMP_template_ios/
+KMP_template_shared/
+KMP_template_web/

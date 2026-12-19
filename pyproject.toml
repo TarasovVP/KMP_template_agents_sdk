@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kmp-sdk"
+version = "0.1.0"
+description = "KMP agent team, version 3: a Python orchestrator on the Claude Agent SDK"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "claude-agent-sdk",
+    "kmp-mcp @ git+https://github.com/TarasovVP/KMP_template_agents_mcp.git@15fb2dcd200f26b573f112107e46793ce144579c",
+]
+
+[project.scripts]
+kmp-sdk = "kmp_sdk.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=9.2"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kmp_sdk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
