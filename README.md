@@ -9,10 +9,20 @@ Earlier versions: v1 `KMP_template_agents` (Bash + hooks), v2 `KMP_template_agen
 **Work in progress.** Only the skeleton exists: `kmp-sdk run` prints "not implemented". The agent instructions are in
 `prompts/`, each with a note on the v2 file it came from.
 
-The five project clones (`KMP_template_{shared,android,ios,desktop,web}`) live inside this directory and are not tracked.
-Clone them from `github.com/TarasovVP/` as in v2's `scripts/clone-projects.sh` and check out the benchmark start commits.
+## Install
 
 ```
+git clone <this repository> ~/kmp-agents-sdk
+cd ~/kmp-agents-sdk
 uv sync
+scripts/clone-projects.sh                  # add --bench-start to check out the benchmark start commits
+npm --prefix KMP_template_web install --ignore-scripts
+```
+
+`clone-projects.sh` clones the five project repositories (`KMP_template_{shared,android,ios,desktop,web}`) inside this
+directory and skips the ones that exist. They are not tracked (see `.gitignore`). The Android SDK is found through
+`ANDROID_HOME` (or `local.properties` in the shared and Android projects).
+
+```
 uv run kmp-sdk run
 ```
