@@ -1,1 +1,192 @@
-"""Definitions of the shared and platform agents and their per-role MCP servers."""
+"""Definitions of the shared and platform agents: options, per-role MCP server, path guard, running one agent."""
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, fields, is_dataclass
+from datetime import datetime
+from pathlib import Path
+
+from claude_agent_sdk import (
+    ClaudeAgentOptions,
+    HookMatcher,
+    ResultMessage,
+    query,
+)
+from kmp_mcp import policy
+
+from . import config
+from .reports import OUTPUT_FORMAT, AgentReport, ReportError
+
+MCP_SERVER_NAME = "kmp"
+FILE_TOOLS = ("Read", "Edit", "Write")
+WRITE_TOOLS = ("Edit", "Write")
+# Named explicitly as well, although `tools` already leaves them out: a second wall.
+FORBIDDEN_BUILTINS = ("Bash", "BashOutput", "KillShell", "WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit",
+                      "Glob", "Grep", "TodoWrite", "Skill", "SlashCommand", "ExitPlanMode")
+# The CLI adds this tool itself when output_format is set; it is how the report is delivered.
+STRUCTURED_OUTPUT_TOOL = "StructuredOutput"
+
+
+class AgentRunError(RuntimeError):
+    """The run itself failed (CLI error, budget, turn limit, no report)."""
+
+
+def system_prompt(role: str) -> str:
+    """The prompt file without its leading provenance comment."""
+    text = (config.PROMPTS_DIR / config.PROMPT_FILES[role]).read_text(encoding="utf-8")
+    return re.sub(r"\A\s*<!--.*?-->\s*", "", text, count=1, flags=re.S)
+
+
+def mcp_tool_names(role: str) -> list[str]:
+    return [f"mcp__{MCP_SERVER_NAME}__{tool}" for tool in policy.tools_for(role)]
+
+
+def mcp_server(role: str, root: Path = config.ROOT) -> dict:
+    """The agent's OWN kmp-mcp: started with its own --role, so the server itself refuses other tools."""
+    return {
+        "type": "stdio",
+        "command": str(config.KMP_MCP),
+        "args": ["serve", "--role", role, "--root", str(root)],
+        "timeout": config.MCP_TIMEOUT_MS,  # as in v2's .mcp.json; passed through to the CLI as-is
+    }
+
+
+# ---- path guard (v2 scripts/hooks/guard-paths.sh) ----
+
+def check_write(role: str, file_path: str, cwd: str | os.PathLike, root: Path = config.ROOT) -> str | None:
+    """None if the role may edit file_path, otherwise the reason for the refusal.
+
+    Physical paths: symlinks and '..' are resolved first. Relative paths are taken from cwd (the role's clone).
+    """
+    own = policy.write_dir(role, root)
+    if own is None:
+        return f"role {role!r} edits nothing"
+    if not file_path:
+        return "could not determine the file path from the tool call. Edit blocked."
+    target = Path(os.path.realpath(os.path.join(cwd, file_path)))
+    if policy.is_inside(target, own):
+        # A repository's .git (hooks, config) is executed by git later with other rights: never writable.
+        if ".git" in target.relative_to(os.path.realpath(own)).parts:
+            return (f"{file_path} (-> {target}) is inside a .git directory. Hooks and git config run later with "
+                    "other rights, so the agents never edit them. Describe the needed edit in `notes` of your report.")
+        return None
+    return (f"{file_path} (-> {target}) is outside the allowed directory {own}. You may only edit inside {own}. "
+            "Edits in another project belong to that project's agent. Do not try to work around this: describe "
+            "the needed edit in `notes` of your report and set status to blocked.")
+
+
+def make_path_guard(role: str, root: Path = config.ROOT):
+    async def path_guard(input_data, tool_use_id, context):
+        tool_input = input_data.get("tool_input") or {}
+        file_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+        reason = check_write(role, file_path, input_data.get("cwd") or config.clone_dir(role), root)
+        if reason is None:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": f"DENIED: {reason}"}}
+    return path_guard
+
+
+# ---- options ----
+
+def build_options(role: str, root: Path = config.ROOT, stderr=None) -> ClaudeAgentOptions:
+    if role not in config.AGENT_ROLES:
+        raise ValueError(f"unknown agent role {role!r}, expected one of: {', '.join(config.AGENT_ROLES)}")
+    return ClaudeAgentOptions(
+        system_prompt=system_prompt(role),            # replaces the Claude Code default prompt
+        model=config.MODELS[role],
+        max_turns=config.MAX_TURNS[role],
+        cwd=str(root / config.CLONE_DIRS[role]),
+        # Built-in tools: ONLY these exist for the model (--tools). MCP tools are listed in allowed_tools.
+        tools=list(FILE_TOOLS),
+        allowed_tools=[*FILE_TOOLS, *mcp_tool_names(role), STRUCTURED_OUTPUT_TOOL],
+        disallowed_tools=list(FORBIDDEN_BUILTINS),
+        # dontAsk: nothing prompts; whatever is not in allowed_tools is denied.
+        permission_mode="dontAsk",
+        mcp_servers={MCP_SERVER_NAME: mcp_server(role, root)},
+        strict_mcp_config=True,                       # no MCP servers from any other config
+        setting_sources=[],                           # no ~/.claude, no CLAUDE.md, no .claude/ of any project
+        extra_args={"disable-slash-commands": None, "no-session-persistence": None},
+        env={
+            "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0",   # as in v2: a long build must not go to the background
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        },
+        hooks={"PreToolUse": [HookMatcher(matcher="|".join(WRITE_TOOLS) + "|NotebookEdit",
+                                          hooks=[make_path_guard(role, root)], on_failure="block")]},
+        output_format=OUTPUT_FORMAT,
+        stderr=stderr,
+    )
+
+
+# ---- running ----
+
+@dataclass
+class RunData:
+    """Raw data of the ResultMessage."""
+    session_id: str
+    subtype: str
+    is_error: bool
+    duration_ms: int
+    duration_api_ms: int
+    num_turns: int
+    total_cost_usd: float | None
+    usage: dict | None
+    model_usage: dict | None
+    permission_denials: list | None
+    stop_reason: str | None
+    terminal_reason: str | None
+    log_path: str
+
+
+def _plain(value):
+    """Messages are dataclasses; turn them into JSON-friendly data."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return {"_type": type(value).__name__, **{f.name: _plain(getattr(value, f.name)) for f in fields(value)}}
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return repr(value)
+
+
+def new_log_path(role: str, logs_dir: Path = config.LOGS_DIR) -> Path:
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    return logs_dir / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{role}.jsonl"
+
+
+def report_from_result(result: ResultMessage) -> AgentReport:
+    if result.is_error or result.subtype != "success":
+        detail = "; ".join(result.errors or []) or result.result or ""
+        raise AgentRunError(f"run failed: subtype={result.subtype} stop_reason={result.stop_reason} {detail}".strip())
+    if result.structured_output is None:
+        raise ReportError("the run ended without a structured report")
+    return AgentReport.from_data(result.structured_output)
+
+
+async def run_agent(role: str, task: str, root: Path = config.ROOT, logs_dir: Path | None = None):
+    """Run one agent. Returns (AgentReport, RunData). Raises AgentRunError or ReportError; never a silent success."""
+    options = build_options(role, root)
+    log_path = new_log_path(role, logs_dir or root / "logs")
+    result = None
+    started = time.time()
+    with log_path.open("w", encoding="utf-8") as log:
+        def write(record):
+            log.write(json.dumps(record, ensure_ascii=False, default=repr) + "\n")
+            log.flush()
+
+        write({"_type": "RunStart", "role": role, "task": task, "model": options.model, "cwd": options.cwd,
+               "tools": options.tools, "allowed_tools": options.allowed_tools, "mcp_servers": options.mcp_servers})
+        async for message in query(prompt=task, options=options):
+            write(_plain(message))
+            if isinstance(message, ResultMessage):
+                result = message
+        write({"_type": "RunEnd", "wall_s": round(time.time() - started, 2)})
+    if result is None:
+        raise AgentRunError(f"no ResultMessage received; see {log_path}")
+    data = RunData(result.session_id, result.subtype, result.is_error, result.duration_ms, result.duration_api_ms,
+                   result.num_turns, result.total_cost_usd, result.usage, _plain(result.model_usage),
+                   result.permission_denials, result.stop_reason, result.terminal_reason, str(log_path))
+    return report_from_result(result), data
