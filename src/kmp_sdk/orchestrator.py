@@ -42,11 +42,22 @@ def parse_status(text: str) -> dict[str, str]:
     return changes
 
 
-def normalize_reported(path: str, clone: Path, repo_dir: str) -> str:
+def normalize_reported(path: str, clone: Path, repo_dir: str, changed: set[str] | frozenset = frozenset()) -> str:
+    """A reported path as the path git_status uses (relative to the repository root).
+
+    A path that is already a real change is taken as it is: ios has a folder named like the repository
+    (KMP_template_ios/KMP_template_ios/ContentView.swift is the repo-relative path KMP_template_ios/ContentView.swift),
+    so a leading repository name may be part of the path. Otherwise an absolute clone path, "./" and a leading
+    repository name are stripped."""
     path = path.strip()
-    for prefix in (str(clone) + os.sep, repo_dir + os.sep, "./"):
-        if path.startswith(prefix):
-            path = path[len(prefix):]
+    if path.startswith(str(clone) + os.sep):
+        path = path[len(str(clone)) + 1:]
+    if path in changed:
+        return path
+    if path.startswith("./"):
+        path = path[2:]
+    if path not in changed and path.startswith(repo_dir + os.sep):
+        path = path[len(repo_dir) + 1:]
     return path
 
 
@@ -113,9 +124,12 @@ class Pipeline:
     # ---- one agent, verified ----
 
     async def work(self, role: str, task: str, feedback: str | None = None) -> AgentReport:
-        """Run an agent; check its report against the real changes; return it with feedback while returns last."""
+        """Run an agent; check its report against the real changes; return it with feedback while returns last.
+
+        The baseline is taken once, before the first attempt: a retry that only corrects the report must still see the
+        edits of the earlier attempts as changes (they are what the report has to list)."""
+        before = await self._snapshot(role)
         while True:
-            before = await self._snapshot(role)
             with self.record.step(f"agent:{role}", role=role, task=task, feedback=feedback) as step:
                 report, data = await self.run_agent(role, self._agent_task(role, task, feedback))
                 after = await self._snapshot(role)
@@ -135,7 +149,7 @@ class Pipeline:
 
     def _verify(self, role: str, report: AgentReport, changed: set[str]) -> str | None:
         clone, repo_dir = self._clone(role), config.CLONE_DIRS[role]
-        reported = {normalize_reported(p, clone, repo_dir) for p in report.files_changed}
+        reported = {normalize_reported(p, clone, repo_dir, changed) for p in report.files_changed}
         if report.status == "done" and not changed:
             return "Your report says done, but there are no changes in your project (empty diff)."
         problems = []

@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import pytest
 from kmp_mcp import policy
@@ -6,7 +7,7 @@ from kmp_mcp import policy
 from kmp_sdk import agents, config
 from kmp_sdk.agents import RunData
 from kmp_sdk.mcp_client import ToolRefused
-from kmp_sdk.orchestrator import Pipeline, parse_status
+from kmp_sdk.orchestrator import Pipeline, normalize_reported, parse_status
 from kmp_sdk.plan import Plan
 from kmp_sdk.reports import AgentReport, ReportError
 from kmp_sdk.runlog import RunRecord
@@ -74,6 +75,7 @@ class FakeRunner:
     def __init__(self, session, plan, behaviors=None, delay=0.01):
         self.session, self.plan, self.behaviors = session, plan, behaviors or {}
         self.calls, self.active, self.max_active, self.delay = [], 0, 0, delay
+        self.names = {}
 
     async def __call__(self, role, task):
         if role == "planner":
@@ -85,10 +87,11 @@ class FakeRunner:
         await asyncio.sleep(self.delay)
         self.active -= 1
         behavior = self.behaviors.get(role, {}).get(n) or self.behaviors.get(role, {}).get("always") or "ok"
-        name = f"f_{role}.txt"
+        name = self.names.get(role, f"f_{role}.txt")
         clone = self.session.root / config.CLONE_DIRS[role]
         clone.mkdir(exist_ok=True)
         if behavior in ("ok", "wrong_list", "blocked"):
+            (clone / name).parent.mkdir(parents=True, exist_ok=True)
             (clone / name).write_text(f"{role} v{n}")
             self.session.dirty[role][name] = "M"
         status = "blocked" if behavior == "blocked" else "done"
@@ -97,6 +100,8 @@ class FakeRunner:
             files = ["other.txt"]
         if behavior == "no_change":
             files = []
+        if behavior == "fix_report":          # changes nothing now, only reports what the first attempt changed
+            files = [name]
         return AgentReport(status, f"{role} summary", files, []), run_data()
 
 
@@ -358,3 +363,50 @@ def test_cli_interrupt_prints_and_exits_130(monkeypatch, capsys):
     monkeypatch.setattr(orchestrator, "execute", boom)
     assert cli.main(["run", "task"]) == 130
     assert "INTERRUPTED" in capsys.readouterr().err
+
+
+def test_ios_path_with_the_repository_name_inside_is_not_a_mismatch(env):
+    # the Xcode folder of ios is named like the repository: the repo-relative path is KMP_template_ios/ContentView.swift
+    path = "KMP_template_ios/ContentView.swift"
+    session, runner, record, pipe = env(make_plan(platforms=("ios",)))
+    runner.names["ios"] = path
+    outcome = run(pipe)
+    assert outcome["status"] == "committed"
+    assert [r for r, _ in runner.calls] == ["ios"]            # no return for a false mismatch
+    step = [s for s in record.data["steps"] if s["name"] == "agent:ios"][0]
+    assert step["result"]["verification"] == "ok" and step["result"]["actual_changes"] == [path]
+
+
+def test_normalize_reported():
+    clone = Path("/r/KMP_template_ios")
+    n = lambda p, changed=(): normalize_reported(p, clone, "KMP_template_ios", frozenset(changed))
+    assert n("KMP_template_ios/ContentView.swift", {"KMP_template_ios/ContentView.swift"}) == "KMP_template_ios/ContentView.swift"
+    assert n("/r/KMP_template_ios/KMP_template_ios/ContentView.swift", {"KMP_template_ios/ContentView.swift"}) == \
+        "KMP_template_ios/ContentView.swift"
+    assert n("./KMP_template_ios/ContentView.swift", {"KMP_template_ios/ContentView.swift"}) == \
+        "KMP_template_ios/ContentView.swift"
+    # the repository name as a prefix of a top-level file (v2 style) is still stripped
+    assert n("KMP_template_ios/Package.swift", {"Package.swift"}) == "Package.swift"
+    assert n("/r/KMP_template_ios/Package.swift", {"Package.swift"}) == "Package.swift"
+    assert n("ContentView.swift", {"KMP_template_ios/ContentView.swift"}) == "ContentView.swift"   # still a mismatch
+
+
+def test_retry_that_only_corrects_the_report_is_accepted(env):
+    # attempt 1 edits f_web.txt but lists other.txt; attempt 2 edits nothing more and lists the right file.
+    # The baseline is the state before attempt 1, so attempt 2 is not an "empty diff".
+    session, runner, record, pipe = env(make_plan(platforms=("web",)),
+                                        behaviors={"web": {1: "wrong_list", 2: "fix_report"}})
+    outcome = run(pipe)
+    assert outcome["status"] == "committed"
+    assert [r for r, _ in runner.calls] == ["web", "web"]
+    second = [s for s in record.data["steps"] if s["name"] == "agent:web"][1]
+    assert second["result"]["verification"] == "ok" and second["result"]["actual_changes"] == ["f_web.txt"]
+
+
+def test_retry_that_still_changes_nothing_and_reports_nothing_still_fails(env):
+    # the earlier edits count, but a report that lists none of them is still a mismatch
+    session, runner, _, pipe = env(make_plan(platforms=("web",)),
+                                   behaviors={"web": {1: "wrong_list", "always": "no_change"}})
+    outcome = run(pipe)
+    assert outcome["reason"] == "verification_failed" and "f_web.txt" in outcome["detail"]
+    assert "commit" not in session.names()
