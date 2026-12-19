@@ -293,3 +293,17 @@ def test_planner_is_read_only():
         assert tool in options.disallowed_tools and tool not in options.allowed_tools
     assert options.hooks is None and options.setting_sources == []
     assert options.mcp_servers["kmp"]["args"][:3] == ["serve", "--role", "orchestrator"]
+
+
+def test_propagation_artifacts_in_ios_are_not_dirt(env):
+    # v2's runs started right after a propagate: ios had the XCFramework and .shared-rev modified
+    artifacts = {"Packages/KMPTemplate/.shared-rev": "M",
+                 "Packages/KMPTemplate/shared.xcframework/ios-arm64/shared.framework/shared": "M"}
+    session, runner, _, pipe = env(make_plan(platforms=("web",)), dirty={"ios": dict(artifacts)})
+    assert run(pipe)["status"] == "committed"
+    ios_commit = [c for c in session.calls if c[0] == "commit" and c[1]["repo"] == "ios"][0][1]
+    assert set(artifacts) <= set(ios_commit["paths"])          # committed with the rest of ios's changes
+    session, runner, _, pipe = env(make_plan(platforms=("web",)), dirty={"ios": {**artifacts, "KMP_template_ios/ContentView.swift": "M"}})
+    assert run(pipe)["reason"] == "dirty_start"
+    session, runner, _, pipe = env(make_plan(platforms=("web",)), dirty={"android": dict(artifacts)})
+    assert run(pipe)["reason"] == "dirty_start"                # only ios has such artifacts

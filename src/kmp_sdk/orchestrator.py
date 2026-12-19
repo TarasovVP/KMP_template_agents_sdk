@@ -50,6 +50,13 @@ def normalize_reported(path: str, clone: Path, repo_dir: str) -> str:
     return path
 
 
+def is_propagation_artifact(role: str, path: str) -> bool:
+    """What propagate() leaves in ios: the XCFramework and its revision file. v2's runs started with these modified
+    (the preparation ran propagate), and they are committed together with the shared revision."""
+    return role == "ios" and path.startswith("Packages/KMPTemplate/") and (
+        path.endswith("/.shared-rev") or "/shared.xcframework/" in path)
+
+
 def format_errors(project: dict) -> str:
     lines = [f"- {e.get('file')}:{e.get('line')}: {e.get('message')}" for e in project.get("errors") or []]
     if not lines and project.get("tail"):
@@ -252,8 +259,12 @@ class Pipeline:
             if not dry_run:
                 with self.record.step("preflight") as step:
                     dirty = {role: await self._status(role) for role in config.AGENT_ROLES}
-                    dirty = {role: sorted(paths) for role, paths in dirty.items() if paths}
-                    step["result"] = {"dirty": dirty}
+                    artifacts = {role: sorted(p for p in paths if is_propagation_artifact(role, p))
+                                 for role, paths in dirty.items()}
+                    dirty = {role: sorted(p for p in paths if not is_propagation_artifact(role, p))
+                             for role, paths in dirty.items()}
+                    dirty = {role: paths for role, paths in dirty.items() if paths}
+                    step["result"] = {"dirty": dirty, "propagation_artifacts": {r: p for r, p in artifacts.items() if p}}
                 if dirty:
                     raise Stop("dirty_start", f"uncommitted changes (not ours to touch or commit): {dirty}")
             plan = await self.make_plan(task)
