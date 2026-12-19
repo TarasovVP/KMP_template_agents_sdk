@@ -3,9 +3,15 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 .idea/
+# written by the builds and by the kmp-mcp server at the repository root (the commit gate fingerprints the harness
+# repository, so these must stay ignored): iOS derived data, Kotlin/Gradle caches, logs and the gate state
+.build/
+.kotlin/
+.gradle/
 logs/
-reports/
+# run records and reports of kmp-sdk
 runs/
+reports/
 # the five project clones (created by hand, see README)
 KMP_template_android/
 KMP_template_desktop/
