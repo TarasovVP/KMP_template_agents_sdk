@@ -16,6 +16,7 @@ from claude_agent_sdk import (
 from kmp_mcp import policy
 
 from . import config
+from .plan import PLAN_OUTPUT_FORMAT, Plan
 from .reports import OUTPUT_FORMAT, AgentReport, ReportError
 
 MCP_SERVER_NAME = "kmp"
@@ -90,7 +91,35 @@ def make_path_guard(role: str, root: Path = config.ROOT):
 
 # ---- options ----
 
+# The planner reads only: its own server has the orchestrator role (the only one that sees all six repositories),
+# so the tools that act are named in disallowed_tools, which also removes them from the model's context.
+PLANNER_FORBIDDEN_MCP = [f"mcp__{MCP_SERVER_NAME}__{tool}" for tool in policy.ROLE_TOOLS["orchestrator"]]
+
+
+def build_planner_options(root: Path = config.ROOT, stderr=None) -> ClaudeAgentOptions:
+    common = [f"mcp__{MCP_SERVER_NAME}__{tool}" for tool in policy.COMMON_TOOLS]
+    return ClaudeAgentOptions(
+        system_prompt=system_prompt("planner"),
+        model=config.MODELS["planner"],
+        max_turns=config.MAX_TURNS["planner"],
+        cwd=str(root),
+        tools=["Read"],
+        allowed_tools=["Read", *common, STRUCTURED_OUTPUT_TOOL],
+        disallowed_tools=[*FORBIDDEN_BUILTINS, "Edit", "Write", *PLANNER_FORBIDDEN_MCP],
+        permission_mode="dontAsk",
+        mcp_servers={MCP_SERVER_NAME: mcp_server("orchestrator", root)},
+        strict_mcp_config=True,
+        setting_sources=[],
+        extra_args={"disable-slash-commands": None, "no-session-persistence": None},
+        env={"CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
+        output_format=PLAN_OUTPUT_FORMAT,
+        stderr=stderr,
+    )
+
+
 def build_options(role: str, root: Path = config.ROOT, stderr=None) -> ClaudeAgentOptions:
+    if role == "planner":
+        return build_planner_options(root, stderr)
     if role not in config.AGENT_ROLES:
         raise ValueError(f"unknown agent role {role!r}, expected one of: {', '.join(config.AGENT_ROLES)}")
     return ClaudeAgentOptions(
@@ -157,17 +186,18 @@ def new_log_path(role: str, logs_dir: Path = config.LOGS_DIR) -> Path:
     return logs_dir / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{role}.jsonl"
 
 
-def report_from_result(result: ResultMessage) -> AgentReport:
+def report_from_result(result: ResultMessage, role: str = "agent"):
+    """AgentReport for a role agent, Plan for the planner. Anything else is an error."""
     if result.is_error or result.subtype != "success":
         detail = "; ".join(result.errors or []) or result.result or ""
         raise AgentRunError(f"run failed: subtype={result.subtype} stop_reason={result.stop_reason} {detail}".strip())
     if result.structured_output is None:
         raise ReportError("the run ended without a structured report")
-    return AgentReport.from_data(result.structured_output)
+    return (Plan if role == "planner" else AgentReport).from_data(result.structured_output)
 
 
 async def run_agent(role: str, task: str, root: Path = config.ROOT, logs_dir: Path | None = None):
-    """Run one agent. Returns (AgentReport, RunData). Raises AgentRunError or ReportError; never a silent success."""
+    """Run one agent (or the planner). Returns (AgentReport or Plan, RunData). Raises AgentRunError or ReportError; never a silent success."""
     options = build_options(role, root)
     log_path = new_log_path(role, logs_dir or root / "logs")
     result = None
@@ -189,4 +219,4 @@ async def run_agent(role: str, task: str, root: Path = config.ROOT, logs_dir: Pa
     data = RunData(result.session_id, result.subtype, result.is_error, result.duration_ms, result.duration_api_ms,
                    result.num_turns, result.total_cost_usd, result.usage, _plain(result.model_usage),
                    result.permission_denials, result.stop_reason, result.terminal_reason, str(log_path))
-    return report_from_result(result), data
+    return report_from_result(result, role), data

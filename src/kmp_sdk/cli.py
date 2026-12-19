@@ -20,15 +20,30 @@ def cmd_agent(args) -> int:
     return 0 if report.status == "done" else 1
 
 
+def cmd_run(args) -> int:
+    from .orchestrator import execute
+    record, pipeline, outcome = asyncio.run(execute(args.task, dry_run=args.dry_run, parallel=args.parallel))
+    if pipeline.plan is not None:
+        print("PLAN:\n" + json.dumps(pipeline.plan.to_dict(), indent=2, ensure_ascii=False))
+    print("OUTCOME: " + json.dumps(outcome, indent=2, ensure_ascii=False))
+    print(f"run record: {record.path}")
+    return 0 if outcome["status"] in ("committed", "dry_run") else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="kmp-sdk", description="KMP agent team on the Claude Agent SDK")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("run", help="run a task through the pipeline (placeholder)")
+    run = sub.add_parser("run", help="plan a task, run the agents, build, and commit on green")
+    run.add_argument("task")
+    run.add_argument("--dry-run", action="store_true", help="plan only: print the plan, run no agents, edit nothing")
+    mode = run.add_mutually_exclusive_group()
+    mode.add_argument("--parallel", dest="parallel", action="store_true", default=True,
+                      help="run the platform agents concurrently (default, as v2 did)")
+    mode.add_argument("--sequential", dest="parallel", action="store_false", help="one platform agent after another")
     agent = sub.add_parser("agent", help="run one agent on a task and print its report")
     agent.add_argument("role", choices=config.AGENT_ROLES)
     agent.add_argument("task")
     args = parser.parse_args(argv)
     if args.command == "agent":
         return cmd_agent(args)
-    print("not implemented")
-    return 0
+    return cmd_run(args)

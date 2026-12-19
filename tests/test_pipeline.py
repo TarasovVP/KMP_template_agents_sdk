@@ -1,0 +1,295 @@
+import asyncio
+
+import pytest
+from kmp_mcp import policy
+
+from kmp_sdk import agents, config
+from kmp_sdk.agents import RunData
+from kmp_sdk.mcp_client import ToolRefused
+from kmp_sdk.orchestrator import Pipeline, parse_status
+from kmp_sdk.plan import Plan
+from kmp_sdk.reports import AgentReport, ReportError
+from kmp_sdk.runlog import RunRecord
+
+ROLES = config.AGENT_ROLES
+
+
+def run_data():
+    return RunData("sid", "success", False, 10, 9, 3, 0.01, {}, {}, [], "end_turn", "completed", "log")
+
+
+def make_plan(shared=None, platforms=("android", "ios", "desktop", "web"), message="Show the OS version"):
+    tasks = {p: (f"do {p}" if p in platforms else None) for p in ("android", "ios", "desktop", "web")}
+    return Plan(shared is not None, shared, tasks, message, "because")
+
+
+class FakeSession:
+    """Stands in for the orchestrator MCP session, with a commit gate like the real one."""
+
+    def __init__(self, root, builds=(), propagates=(), dirty=None):
+        self.root, self.calls = root, []
+        self.dirty = {r: {} for r in ROLES} | (dirty or {})
+        self.builds, self.propagates = list(builds), list(propagates)
+        self.green, self.propagated = False, False
+
+    def names(self):
+        return [c[0] for c in self.calls if c[0] not in ("git_status", "git_diff", "contract")]
+
+    async def call(self, tool, **kw):
+        self.calls.append((tool, kw))
+        if tool == "git_status":
+            return "## main\n" + "".join(f" M {p}\n" for p in self.dirty[kw["repo"]])
+        if tool == "git_diff":
+            return "diff"
+        if tool == "contract":
+            return {"exists": True, "shared_head": "abc1234", "shared_rev": "rev99"}
+        if tool == "propagate":
+            self.green = False
+            result = self.propagates.pop(0) if self.propagates else {"ok": True, "errors": [], "tail": ""}
+            if result["ok"]:
+                self.propagated = True
+                self.dirty["ios"][".shared-rev"] = "M"
+                (self.root / config.CLONE_DIRS["ios"]).mkdir(exist_ok=True)
+                (self.root / config.CLONE_DIRS["ios"] / ".shared-rev").write_text("rev")
+            return result
+        if tool == "build_all":
+            failed = self.builds.pop(0) if self.builds else {}
+            self.green = not failed
+            return {"ok": not failed, "projects": [
+                {"name": r, "ok": r not in failed, "errors": failed.get(r, []), "log_path": "l", "duration_s": 1,
+                 **({} if r not in failed else {"tail": "tail"})} for r in ROLES]}
+        if tool == "commit":
+            if not self.green:
+                raise ToolRefused("DENIED: commit needs a green build_all()")
+            if not self.propagated:
+                raise ToolRefused("DENIED: shared's sources changed ... Run propagate(), then build_all().")
+            self.dirty[kw["repo"]] = {}
+            return {"ok": True, "repo": kw["repo"], "commit": f"c_{kw['repo']}", "files": kw["paths"]}
+        raise AssertionError(tool)
+
+
+class FakeRunner:
+    """Agents that write one file each (or misbehave as scripted)."""
+
+    def __init__(self, session, plan, behaviors=None, delay=0.01):
+        self.session, self.plan, self.behaviors = session, plan, behaviors or {}
+        self.calls, self.active, self.max_active, self.delay = [], 0, 0, delay
+
+    async def __call__(self, role, task):
+        if role == "planner":
+            return self.plan, run_data()
+        n = sum(1 for r, _ in self.calls if r == role) + 1
+        self.calls.append((role, task))
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        await asyncio.sleep(self.delay)
+        self.active -= 1
+        behavior = self.behaviors.get(role, {}).get(n) or self.behaviors.get(role, {}).get("always") or "ok"
+        name = f"f_{role}.txt"
+        clone = self.session.root / config.CLONE_DIRS[role]
+        clone.mkdir(exist_ok=True)
+        if behavior in ("ok", "wrong_list", "blocked"):
+            (clone / name).write_text(f"{role} v{n}")
+            self.session.dirty[role][name] = "M"
+        status = "blocked" if behavior == "blocked" else "done"
+        files = [name]
+        if behavior == "wrong_list":
+            files = ["other.txt"]
+        if behavior == "no_change":
+            files = []
+        return AgentReport(status, f"{role} summary", files, []), run_data()
+
+
+@pytest.fixture
+def env(tmp_path):
+    def build(plan, builds=(), propagates=(), behaviors=None, parallel=True, dirty=None, max_returns=2):
+        session = FakeSession(tmp_path, builds, propagates, dirty)
+        runner = FakeRunner(session, plan, behaviors)
+        record = RunRecord("task", {}, tmp_path / "runs")
+        pipeline = Pipeline(session, runner, record, tmp_path, parallel=parallel, max_returns=max_returns)
+        return session, runner, record, pipeline
+    return build
+
+
+def run(pipeline, dry=False):
+    return asyncio.run(pipeline.run("task", dry_run=dry))
+
+
+def test_happy_path_order(env):
+    session, runner, record, pipe = env(make_plan(shared="add api"))
+    outcome = run(pipe)
+    assert outcome["status"] == "committed"
+    assert [r for r, _ in runner.calls] == ["shared", "android", "ios", "desktop", "web"]
+    assert session.names() == ["propagate", "build_all", "commit", "commit", "commit", "commit", "commit"]
+    commits = [c[1] for c in session.calls if c[0] == "commit"]
+    assert [c["repo"] for c in commits] == ["shared", "ios", "android", "desktop", "web"]
+    assert all(c["message"].startswith("Show the OS version") for c in commits)
+    ios = commits[1]
+    assert ".shared-rev" in ios["paths"] and "rev99" in ios["message"] and "c_shared" in ios["message"]
+    assert outcome["commits"]["web"] == "c_web"
+    saved = record.path.read_text()
+    assert '"outcome"' in saved and '"agent:shared"' in saved and '"total_cost_usd"' in saved
+
+
+def test_propagate_only_when_needed(env):
+    # no shared change: no shared agent, no propagate before the build; the gate refuses the first commit, so ONE
+    # propagate and a second build_all follow (v2's note), then the commits
+    session, runner, _, pipe = env(make_plan(platforms=("web",)))
+    outcome = run(pipe)
+    assert outcome["status"] == "committed"
+    assert [r for r, _ in runner.calls] == ["web"]
+    assert session.names()[:4] == ["build_all", "commit", "propagate", "build_all"]
+    assert session.names().count("propagate") == 1
+
+
+def test_propagate_once_after_shared_not_again(env):
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)))
+    assert run(pipe)["status"] == "committed"
+    assert session.names().count("propagate") == 1
+    assert session.names().index("propagate") < session.names().index("build_all")
+
+
+def test_build_failure_reruns_only_affected_role(env):
+    err = [{"file": "A.kt", "line": 7, "message": "boom"}]
+    session, runner, _, pipe = env(make_plan(), builds=[{"android": err}])
+    outcome = run(pipe)
+    assert outcome["status"] == "committed"
+    roles = [r for r, _ in runner.calls]
+    assert roles.count("android") == 2 and roles.count("ios") == 1 and roles.count("web") == 1
+    feedback = [t for r, t in runner.calls if r == "android"][1]
+    assert "FEEDBACK" in feedback and "A.kt:7: boom" in feedback
+    assert session.names().count("build_all") >= 2
+
+
+def test_shared_build_failure_reruns_shared_then_propagates(env):
+    err = [{"file": "S.kt", "line": 1, "message": "bad"}]
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)), builds=[{"shared": err}])
+    assert run(pipe)["status"] == "committed"
+    assert [r for r, _ in runner.calls] == ["shared", "web", "shared"]
+    names = session.names()
+    assert names[:5] == ["propagate", "build_all", "propagate", "build_all", "commit"]
+
+
+def test_retry_limit_stops_without_commit(env):
+    err = [{"file": "A.kt", "line": 7, "message": "boom"}]
+    session, runner, _, pipe = env(make_plan(platforms=("android",)), builds=[{"android": err}] * 5)
+    outcome = run(pipe)
+    assert outcome["status"] == "stopped" and outcome["reason"] == "build_failed"
+    assert [r for r, _ in runner.calls].count("android") == 3     # the first run + two returns
+    assert "commit" not in session.names()
+    assert session.names().count("build_all") == 3
+
+
+def test_blocked_stops_without_build_or_commit(env):
+    session, runner, _, pipe = env(make_plan(), behaviors={"ios": {"always": "blocked"}})
+    outcome = run(pipe)
+    assert outcome["reason"] == "blocked" and "ios" in outcome["detail"]
+    assert "build_all" not in session.names() and "commit" not in session.names()
+
+
+def test_report_diff_mismatch_is_caught_and_fed_back(env):
+    session, runner, record, pipe = env(make_plan(platforms=("web",)), behaviors={"web": {1: "wrong_list"}})
+    outcome = run(pipe)
+    assert outcome["status"] == "committed"
+    assert [r for r, _ in runner.calls] == ["web", "web"]
+    assert "other.txt" in runner.calls[1][1] and "f_web.txt" in runner.calls[1][1]
+    first = [s for s in record.data["steps"] if s["name"] == "agent:web"][0]
+    assert "does not match" in first["result"]["verification"]
+
+
+def test_mismatch_persisting_stops(env):
+    session, runner, _, pipe = env(make_plan(platforms=("web",)), behaviors={"web": {"always": "wrong_list"}})
+    outcome = run(pipe)
+    assert outcome["reason"] == "verification_failed"
+    assert "build_all" not in session.names() and "commit" not in session.names()
+
+
+def test_done_with_empty_diff_is_a_failure(env):
+    session, runner, _, pipe = env(make_plan(platforms=("web",)), behaviors={"web": {"always": "no_change"}})
+    outcome = run(pipe)
+    assert outcome["reason"] == "verification_failed" and "empty diff" in outcome["detail"]
+    assert "commit" not in session.names()
+
+
+def test_no_commit_after_red_build_even_if_gate_would_allow(env):
+    session, runner, _, pipe = env(make_plan(platforms=("web",)), builds=[{"web": []}] * 5, max_returns=0)
+    outcome = run(pipe)
+    assert outcome["status"] == "stopped" and "commit" not in session.names()
+
+
+def test_commit_refusal_after_partial_commits_stops(env):
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)))
+    orig = session.call
+
+    async def flaky(tool, **kw):
+        if tool == "commit" and kw["repo"] == "web":
+            raise ToolRefused("DENIED: web changed since the last green build_all()")
+        return await orig(tool, **kw)
+    session.call = flaky
+    outcome = run(pipe)
+    assert outcome["reason"] == "commit_refused" and "web" in outcome["detail"]
+    assert "c_shared" in str(pipe.commits.values())
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_parallel_and_sequential(env, parallel):
+    session, runner, _, pipe = env(make_plan(), parallel=parallel)
+    assert run(pipe)["status"] == "committed"
+    assert runner.max_active == (4 if parallel else 1)
+    assert sorted(r for r, _ in runner.calls) == ["android", "desktop", "ios", "web"]
+
+
+def test_dirty_clone_stops_before_planning(env):
+    session, runner, _, pipe = env(make_plan(), dirty={"web": {"x.js": "M"}})
+    outcome = run(pipe)
+    assert outcome["reason"] == "dirty_start" and runner.calls == []
+
+
+def test_dry_run_plans_only(env):
+    session, runner, record, pipe = env(make_plan(shared="x"))
+    outcome = run(pipe, dry=True)
+    assert outcome["status"] == "dry_run" and runner.calls == []
+    assert session.names() == [] and record.data["plan"]["shared_task"] == "x"
+
+
+def test_agent_error_is_a_stop_not_a_success(env):
+    session, runner, _, pipe = env(make_plan(platforms=("web",)))
+
+    async def broken(role, task):
+        if role == "planner":
+            return make_plan(platforms=("web",)), run_data()
+        raise ReportError("no report")
+    pipe.run_agent = broken
+    outcome = run(pipe)
+    assert outcome["status"] == "stopped" and outcome["reason"] == "error" and "commit" not in session.names()
+
+
+def test_parse_status():
+    text = "## main\n M a/b.txt\n?? new.txt\nR  old.txt -> new2.txt\n?? .kotlin/x\n M KMP/xcuserdata/u.plist\n"
+    assert set(parse_status(text)) == {"a/b.txt", "new.txt", "old.txt", "new2.txt"}
+
+
+def test_plan_validation():
+    good = make_plan(shared="x").to_dict()
+    assert Plan.from_data(good).shared_task == "x"
+    for bad in [{**good, "contract_change": False},
+                {**good, "shared_task": None},
+                {**good, "commit_message": " "},
+                {**good, "platform_tasks": {"android": None}},
+                {**make_plan().to_dict(), "platform_tasks": {p: None for p in ("android", "ios", "desktop", "web")}},
+                "x"]:
+        with pytest.raises(ReportError):
+            Plan.from_data(bad)
+
+
+def test_planner_is_read_only():
+    options = agents.build_options("planner")
+    mcp = {t for t in options.allowed_tools if t.startswith("mcp__")}
+    assert mcp == {f"mcp__kmp__{t}" for t in policy.COMMON_TOOLS}
+    assert options.tools == ["Read"] and options.model == "opus"
+    for tool in ("propagate", "build_all", "commit"):
+        assert f"mcp__kmp__{tool}" in options.disallowed_tools
+    for tool in ("Edit", "Write", "Bash"):
+        assert tool in options.disallowed_tools and tool not in options.allowed_tools
+    assert options.hooks is None and options.setting_sources == []
+    assert options.mcp_servers["kmp"]["args"][:3] == ["serve", "--role", "orchestrator"]

@@ -24,5 +24,7 @@ directory and skips the ones that exist. They are not tracked (see `.gitignore`)
 `ANDROID_HOME` (or `local.properties` in the shared and Android projects).
 
 ```
-uv run kmp-sdk run
+uv run kmp-sdk agent web "<task>"          # one agent
+uv run kmp-sdk run "<task>" --dry-run     # the plan only
+uv run kmp-sdk run "<task>" [--sequential] # the whole pipeline (edits the clones, commits on a green build)
 ```

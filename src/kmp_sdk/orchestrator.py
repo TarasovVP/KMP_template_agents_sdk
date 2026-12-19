@@ -1,1 +1,293 @@
-"""The pipeline: plan, shared, propagate, platforms, build, commit."""
+"""The pipeline: plan, shared, propagate, platforms, build, commit. All code; the LLM only plans and edits."""
+import asyncio
+import hashlib
+import os
+from dataclasses import asdict
+from pathlib import Path
+
+from . import config
+from .mcp_client import ToolRefused
+from .plan import PLATFORMS, Plan
+from .reports import AgentReport
+from .runlog import RunRecord
+
+MAX_RETURNS = 2                      # v2: "No more than two such returns per task; after that stop"
+PLATFORM_ORDER = PLATFORMS           # v2 started android, ios, desktop, web
+COMMIT_ORDER = ("shared", "ios", "android", "desktop", "web")   # shared first: ios records the shared revision
+# never part of a change or a commit: IDE/Xcode user state (the server refuses them) and Kotlin's build metadata
+IGNORED_PARTS = {"xcuserdata", ".idea", ".kotlin"}
+DIFF_RECORD_LIMIT = 20_000
+
+
+class Stop(Exception):
+    """The run ends here, without a commit."""
+
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(f"{reason}: {detail}")
+        self.reason, self.detail = reason, detail
+
+
+def parse_status(text: str) -> dict[str, str]:
+    """git status --short --branch output -> {path: 'XY'} (renames give both paths)."""
+    changes = {}
+    for line in str(text).splitlines():
+        if line.startswith("##") or len(line) < 4:
+            continue
+        code, path = line[:2], line[3:]
+        paths = path.split(" -> ") if " -> " in path else [path]
+        for item in paths:
+            item = item.strip('"')
+            if not IGNORED_PARTS.intersection(Path(item).parts):
+                changes[item] = code
+    return changes
+
+
+def normalize_reported(path: str, clone: Path, repo_dir: str) -> str:
+    path = path.strip()
+    for prefix in (str(clone) + os.sep, repo_dir + os.sep, "./"):
+        if path.startswith(prefix):
+            path = path[len(prefix):]
+    return path
+
+
+def format_errors(project: dict) -> str:
+    lines = [f"- {e.get('file')}:{e.get('line')}: {e.get('message')}" for e in project.get("errors") or []]
+    if not lines and project.get("tail"):
+        lines = ["(no parsed errors; end of the output)", project["tail"]]
+    return "\n".join(lines)
+
+
+class Pipeline:
+    def __init__(self, session, run_agent, record: RunRecord, root: Path = config.ROOT, parallel: bool = True,
+                 max_returns: int = MAX_RETURNS):
+        self.session, self.run_agent, self.record = session, run_agent, record
+        self.root, self.parallel, self.max_returns = root, parallel, max_returns
+        self.returns = {role: 0 for role in config.AGENT_ROLES}
+        self.tasks: dict[str, str] = {}
+        self.reports: dict[str, AgentReport] = {}
+        self.commits: dict[str, str] = {}
+        self.plan: Plan | None = None
+
+    # ---- helpers ----
+
+    def _clone(self, role: str) -> Path:
+        return self.root / config.CLONE_DIRS[role]
+
+    async def _status(self, role: str) -> dict[str, str]:
+        return parse_status(await self.session.call("git_status", repo=role))
+
+    async def _snapshot(self, role: str) -> dict[str, tuple]:
+        """{path: (status code, content hash)} of everything changed in the clone, from git_status and the files."""
+        snap = {}
+        for path, code in (await self._status(role)).items():
+            file = self._clone(role) / path
+            digest = hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else "absent"
+            snap[path] = (code, digest)
+        return snap
+
+    def _take_return(self, role: str) -> bool:
+        if self.returns[role] >= self.max_returns:
+            return False
+        self.returns[role] += 1
+        return True
+
+    def _agent_task(self, role: str, task: str, feedback: str | None) -> str:
+        parts = [f"Task: {task}"]
+        if role != "shared" and "shared" in self.reports:
+            parts.append("Shared was changed in this run and propagated to the consumers. Report of the shared agent:\n"
+                         + self.reports["shared"].summary
+                         + "\nCheck what is really exported with exported_api before you rely on a symbol.")
+        if feedback:
+            parts.append("FEEDBACK from the orchestrator on your previous attempt (fix this, then report again):\n"
+                         + feedback)
+        return "\n\n".join(parts)
+
+    # ---- one agent, verified ----
+
+    async def work(self, role: str, task: str, feedback: str | None = None) -> AgentReport:
+        """Run an agent; check its report against the real changes; return it with feedback while returns last."""
+        while True:
+            before = await self._snapshot(role)
+            with self.record.step(f"agent:{role}", role=role, task=task, feedback=feedback) as step:
+                report, data = await self.run_agent(role, self._agent_task(role, task, feedback))
+                after = await self._snapshot(role)
+                changed = {p for p in after.keys() | before.keys() if before.get(p) != after.get(p)}
+                diff = await self.session.call("git_diff", repo=role)
+                problem = self._verify(role, report, changed)
+                step["result"] = {"report": report.to_dict(), "run": asdict(data), "actual_changes": sorted(changed),
+                                  "diff": str(diff)[:DIFF_RECORD_LIMIT], "verification": problem or "ok"}
+            if report.status == "blocked":
+                raise Stop("blocked", f"{role}: {report.summary}")
+            if problem is None:
+                self.reports[role] = report
+                return report
+            if not self._take_return(role):
+                raise Stop("verification_failed", f"{role}: {problem}")
+            feedback = problem
+
+    def _verify(self, role: str, report: AgentReport, changed: set[str]) -> str | None:
+        clone, repo_dir = self._clone(role), config.CLONE_DIRS[role]
+        reported = {normalize_reported(p, clone, repo_dir) for p in report.files_changed}
+        if report.status == "done" and not changed:
+            return "Your report says done, but there are no changes in your project (empty diff)."
+        problems = []
+        if reported - changed:
+            problems.append(f"reported but not actually changed: {sorted(reported - changed)}")
+        if changed - reported:
+            problems.append(f"changed but missing from files_changed: {sorted(changed - reported)}")
+        if problems:
+            return ("files_changed does not match the real changes (git status of your project): "
+                    + "; ".join(problems) + ". Report exactly the files you changed.")
+        return None
+
+    async def work_many(self, jobs: list[tuple[str, str, str | None]]) -> None:
+        """Parallel or one after another. Every agent finishes before a failure is raised: none is left editing."""
+        if self.parallel and len(jobs) > 1:
+            results = await asyncio.gather(*(self.work(*job) for job in jobs), return_exceptions=True)
+            errors = [r for r in results if isinstance(r, BaseException)]
+            if errors:
+                raise errors[0]
+        else:
+            for job in jobs:
+                await self.work(*job)
+
+    # ---- propagate, build ----
+
+    async def propagate(self) -> None:
+        while True:
+            with self.record.step("propagate") as step:
+                result = await self.session.call("propagate")
+                step["result"] = result
+            if result["ok"]:
+                return
+            text = format_errors(result)
+            role = "web" if "package.json" in text else "shared"
+            if not self._take_return(role):
+                raise Stop("propagate_failed", text)
+            await self.work(role, self.tasks.get(role) or "Fix the propagation failure below.",
+                            f"propagate() failed:\n{text}")
+
+    async def build_all(self) -> dict:
+        with self.record.step("build_all") as step:
+            result = await self.session.call("build_all")
+            step["result"] = result
+        return result
+
+    async def green_build(self) -> None:
+        """build_all; on errors re-run only the affected agents with the errors, then again. Limit: max_returns."""
+        while True:
+            result = await self.build_all()
+            if result["ok"]:
+                return
+            failed = [p for p in result["projects"] if not p["ok"]]
+            affected = [p["name"] for p in failed if p["name"] in config.AGENT_ROLES]
+            if not affected:
+                raise Stop("build_failed", f"failed projects: {[p['name'] for p in failed]}")
+            exhausted = [r for r in affected if self.returns[r] >= self.max_returns]
+            if exhausted:
+                raise Stop("build_failed", "retry limit reached for " + ", ".join(exhausted) + "\n"
+                           + "\n".join(f"{p['name']}:\n{format_errors(p)}" for p in failed))
+            jobs = []
+            for p in failed:
+                role = p["name"]
+                self._take_return(role)
+                jobs.append((role, self.tasks.get(role) or "Fix the build failure of your project.",
+                             f"build_all() failed in your project:\n{format_errors(p)}"))
+            await self.work_many(jobs)
+            if "shared" in affected:
+                await self.propagate()
+
+    # ---- commit ----
+
+    async def commit_all(self) -> None:
+        plan_message = self.plan.commit_message
+        done: dict[str, dict] = {}
+        for role in COMMIT_ORDER:
+            paths = sorted(await self._status(role))
+            if not paths:
+                continue
+            message = plan_message
+            if any(p.endswith(".shared-rev") for p in paths):
+                contract = await self.session.call("contract")
+                head = (done.get("shared") or {}).get("commit") or contract.get("shared_head")
+                message += f"\n\nXCFramework built from shared rev {contract.get('shared_rev')} (shared {head})."
+            with self.record.step(f"commit:{role}", repo=role, paths=paths, message=message) as step:
+                try:
+                    result = await self.session.call("commit", repo=role, paths=paths, message=message)
+                except ToolRefused as refusal:
+                    step["result"] = {"refused": str(refusal)}
+                    raise
+                step["result"] = result
+            if not result.get("ok"):
+                raise Stop("commit_failed", f"{role}: {result.get('error')}")
+            done[role] = result
+            self.commits[role] = result["commit"]
+
+    async def commit(self) -> None:
+        try:
+            await self.commit_all()
+        except ToolRefused as refusal:
+            # v2: "If commit nevertheless says propagate() is needed, run it, then build_all() again."
+            if self.commits or "propagate" not in str(refusal):
+                raise Stop("commit_refused", str(refusal)) from None
+            await self.propagate()
+            await self.green_build()
+            try:
+                await self.commit_all()
+            except ToolRefused as again:
+                raise Stop("commit_refused", str(again)) from None
+
+    # ---- the run ----
+
+    async def make_plan(self, task: str) -> Plan:
+        with self.record.step("plan", task=task) as step:
+            plan, data = await self.run_agent("planner", task)
+            step["result"] = {"plan": plan.to_dict(), "run": asdict(data)}
+        self.plan = plan
+        self.record.set_plan(plan.to_dict())
+        return plan
+
+    async def run(self, task: str, dry_run: bool = False) -> dict:
+        try:
+            if not dry_run:
+                with self.record.step("preflight") as step:
+                    dirty = {role: await self._status(role) for role in config.AGENT_ROLES}
+                    dirty = {role: sorted(paths) for role, paths in dirty.items() if paths}
+                    step["result"] = {"dirty": dirty}
+                if dirty:
+                    raise Stop("dirty_start", f"uncommitted changes (not ours to touch or commit): {dirty}")
+            plan = await self.make_plan(task)
+            if dry_run:
+                outcome = {"status": "dry_run"}
+            else:
+                self.tasks = {p: t for p, t in plan.platform_tasks.items() if t}
+                if plan.shared_task:
+                    self.tasks["shared"] = plan.shared_task
+                    await self.work("shared", plan.shared_task)
+                    await self.propagate()      # v2: after the shared edits, and only then
+                jobs = [(p, plan.platform_tasks[p], None) for p in PLATFORM_ORDER if plan.platform_tasks[p]]
+                await self.work_many(jobs)
+                await self.green_build()
+                await self.commit()
+                outcome = {"status": "committed", "commits": self.commits}
+        except Stop as stop:
+            outcome = {"status": "stopped", "reason": stop.reason, "detail": stop.detail}
+        except Exception as error:   # agent/report errors, MCP failures: the run ends, nothing is committed
+            outcome = {"status": "stopped", "reason": "error", "detail": f"{type(error).__name__}: {error}"}
+        outcome["returns"] = dict(self.returns)
+        self.record.finish(outcome)
+        return outcome
+
+
+async def execute(task: str, dry_run: bool = False, parallel: bool = True, root: Path = config.ROOT):
+    """A whole run with the real agents and ONE orchestrator MCP session. Returns (record, pipeline, outcome)."""
+    from functools import partial
+
+    from .agents import run_agent
+    from .mcp_client import OrchestratorSession
+
+    record = RunRecord(task, {"dry_run": dry_run, "parallel": parallel}, root / "runs")
+    async with OrchestratorSession(root) as session:
+        pipeline = Pipeline(session, partial(run_agent, root=root), record, root, parallel)
+        outcome = await pipeline.run(task, dry_run)
+    return record, pipeline, outcome
