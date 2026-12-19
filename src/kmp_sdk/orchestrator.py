@@ -105,6 +105,7 @@ class Pipeline:
         self.tasks: dict[str, str] = {}
         self.reports: dict[str, AgentReport] = {}
         self.commits: dict[str, str] = {}
+        self.verified: dict[str, set[str]] = {}   # per role: the files its agent really changed, report verified
         self.plan: Plan | None = None
 
     # ---- helpers ----
@@ -163,6 +164,7 @@ class Pipeline:
                 raise Stop("blocked", f"{role}: {report.summary}")
             if problem is None:
                 self.reports[role] = report
+                self.verified.setdefault(role, set()).update(changed)
                 return report
             if not self._take_return(role):
                 raise Stop("verification_failed", f"{role}: {problem}")
@@ -242,13 +244,36 @@ class Pipeline:
 
     # ---- commit ----
 
+    async def commit_plan(self) -> list[tuple[str, list[str]]]:
+        """What to commit in each repository, decided before the first commit is made.
+
+        Only what was verified: the files the agent really changed (its report matched git), plus the iOS
+        propagation artifacts when shared changed in this run. Artifacts left over from the preparation are not part of
+        a task that did not touch shared and stay as they were. Anything else in a clone is unexpected (a build wrote
+        it, or someone edited the clone during the run): the run stops before anything is committed."""
+        shared_changed = "shared" in self.reports
+        plan, unexpected = [], {}
+        for role in COMMIT_ORDER:
+            status, verified = await self._status(role), self.verified.get(role, set())
+            paths, extra = [], []
+            for path in sorted(status):
+                if path in verified or (shared_changed and is_propagation_artifact(role, path)):
+                    paths.append(path)
+                elif not is_propagation_artifact(role, path):
+                    extra.append(path)
+            if extra:
+                unexpected[role] = extra
+            if paths:
+                plan.append((role, paths))
+        if unexpected:
+            raise Stop("unexpected_changes", f"changes in the clones that no verified agent report accounts for, "
+                       f"nothing was committed: {unexpected}")
+        return plan
+
     async def commit_all(self) -> None:
         plan_message = self.plan.commit_message
         done: dict[str, dict] = {}
-        for role in COMMIT_ORDER:
-            paths = sorted(await self._status(role))
-            if not paths:
-                continue
+        for role, paths in await self.commit_plan():
             message = plan_message
             if any(p.endswith(".shared-rev") for p in paths):
                 contract = await self.session.call("contract")

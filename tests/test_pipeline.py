@@ -13,6 +13,7 @@ from kmp_sdk.reports import AgentReport, ReportError
 from kmp_sdk.runlog import RunRecord
 
 ROLES = config.AGENT_ROLES
+REV_FILE = "Packages/KMPTemplate/.shared-rev"      # what the real propagate rewrites in ios
 
 
 def run_data():
@@ -49,9 +50,9 @@ class FakeSession:
             result = self.propagates.pop(0) if self.propagates else {"ok": True, "errors": [], "tail": ""}
             if result["ok"]:
                 self.propagated = True
-                self.dirty["ios"][".shared-rev"] = "M"
-                (self.root / config.CLONE_DIRS["ios"]).mkdir(exist_ok=True)
-                (self.root / config.CLONE_DIRS["ios"] / ".shared-rev").write_text("rev")
+                self.dirty["ios"][REV_FILE] = "M"
+                (self.root / config.CLONE_DIRS["ios"] / REV_FILE).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / config.CLONE_DIRS["ios"] / REV_FILE).write_text("rev")
             return result
         if tool == "build_all":
             failed = self.builds.pop(0) if self.builds else {}
@@ -131,7 +132,7 @@ def test_happy_path_order(env):
     assert [c["repo"] for c in commits] == ["shared", "ios", "android", "desktop", "web"]
     assert all(c["message"].startswith("Show the OS version") for c in commits)
     ios = commits[1]
-    assert ".shared-rev" in ios["paths"] and "rev99" in ios["message"] and "c_shared" in ios["message"]
+    assert REV_FILE in ios["paths"] and "rev99" in ios["message"] and "c_shared" in ios["message"]
     assert outcome["commits"]["web"] == "c_web"
     saved = record.path.read_text()
     assert '"outcome"' in saved and '"agent:shared"' in saved and '"total_cost_usd"' in saved
@@ -307,8 +308,11 @@ def test_propagation_artifacts_in_ios_are_not_dirt(env):
                  "Packages/KMPTemplate/shared.xcframework/ios-arm64/shared.framework/shared": "M"}
     session, runner, _, pipe = env(make_plan(platforms=("web",)), dirty={"ios": dict(artifacts)})
     assert run(pipe)["status"] == "committed"
+    assert not [c for c in session.calls if c[0] == "commit" and c[1]["repo"] == "ios"]   # not this task's: left alone
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)), dirty={"ios": dict(artifacts)})
+    assert run(pipe)["status"] == "committed"
     ios_commit = [c for c in session.calls if c[0] == "commit" and c[1]["repo"] == "ios"][0][1]
-    assert set(artifacts) <= set(ios_commit["paths"])          # committed with the rest of ios's changes
+    assert set(artifacts) <= set(ios_commit["paths"])          # shared changed: committed with the shared revision
     session, runner, _, pipe = env(make_plan(platforms=("web",)), dirty={"ios": {**artifacts, "KMP_template_ios/ContentView.swift": "M"}})
     assert run(pipe)["reason"] == "dirty_start"
     session, runner, _, pipe = env(make_plan(platforms=("web",)), dirty={"android": dict(artifacts)})
@@ -452,3 +456,42 @@ def test_preflight_stops_when_outputs_are_not_ignored(env):
     pipe.check_ignored = lambda root: [".build/ios-dd/x is not git-ignored"]
     outcome = run(pipe)
     assert outcome["reason"] == "harness_not_ignored" and runner.calls == [] and session.names() == []
+
+
+def committed_repos(session):
+    return list(dict.fromkeys(c[1]["repo"] for c in session.calls if c[0] == "commit"))   # a refused try counts once
+
+
+def test_only_the_changed_repositories_are_committed(env):
+    # the plan touches only web: the ios propagation artifacts (left from the preparation, or written by the
+    # fallback propagate) are not part of this task and are not committed under its message
+    session, runner, _, pipe = env(make_plan(platforms=("web",)))
+    outcome = run(pipe)
+    assert outcome["status"] == "committed"
+    assert committed_repos(session) == ["web"] and list(outcome["commits"]) == ["web"]
+    assert REV_FILE in session.dirty["ios"]          # still as it was
+
+
+def test_propagation_artifacts_are_committed_when_shared_changed(env):
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)))
+    outcome = run(pipe)
+    assert committed_repos(session) == ["shared", "ios", "web"]
+    ios = [c[1] for c in session.calls if c[0] == "commit" and c[1]["repo"] == "ios"][0]
+    assert ios["paths"] == [REV_FILE] and "rev99" in ios["message"] and "c_shared" in ios["message"]
+
+
+@pytest.mark.parametrize("repo,stray", [("web", "package-lock.json"), ("ios", "Packages/KMPTemplate/other.txt"),
+                                        ("shared", "shared/stray.kt")])
+def test_unexpected_changes_stop_before_any_commit(env, repo, stray):
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)))
+    orig = session.call
+
+    async def writes_a_stray_file(tool, **kw):
+        result = await orig(tool, **kw)
+        if tool == "build_all":
+            session.dirty[repo][stray] = "??"
+        return result
+    session.call = writes_a_stray_file
+    outcome = run(pipe)
+    assert outcome["status"] == "stopped" and outcome["reason"] == "unexpected_changes"
+    assert stray in outcome["detail"] and "commit" not in session.names() and pipe.commits == {}
