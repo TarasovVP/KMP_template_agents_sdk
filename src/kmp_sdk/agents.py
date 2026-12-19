@@ -22,8 +22,11 @@ from .reports import OUTPUT_FORMAT, AgentReport, ReportError
 MCP_SERVER_NAME = "kmp"
 FILE_TOOLS = ("Read", "Edit", "Write")
 WRITE_TOOLS = ("Edit", "Write")
+# Every tool that writes a file: the path guard is registered for all of them, although only Edit and Write exist.
+GUARDED_TOOLS = (*WRITE_TOOLS, "MultiEdit", "NotebookEdit")
 # Named explicitly as well, although `tools` already leaves them out: a second wall.
 FORBIDDEN_BUILTINS = ("Bash", "BashOutput", "KillShell", "WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit",
+                      "MultiEdit",
                       "Glob", "Grep", "TodoWrite", "Skill", "SlashCommand", "ExitPlanMode")
 # The CLI adds this tool itself when output_format is set; it is how the report is delivered.
 STRUCTURED_OUTPUT_TOOL = "StructuredOutput"
@@ -55,6 +58,29 @@ def mcp_server(role: str, root: Path = config.ROOT) -> dict:
 
 # ---- path guard (v2 scripts/hooks/guard-paths.sh) ----
 
+def _inside_git_dir(target: Path, own: str) -> bool:
+    """True if target is a .git directory of the clone or inside one, at any depth.
+
+    macOS volumes are case-insensitive, so `.GIT/config` is the real `.git/config`: the names are compared
+    case-folded, and every existing ancestor is also compared with samefile (which follows what the filesystem
+    itself treats as the same directory, e.g. other Unicode spellings)."""
+    parts = target.relative_to(own).parts
+    if any(part.casefold() == ".git" for part in parts):
+        return True
+    git_dir = os.path.join(own, ".git")
+    if not os.path.exists(git_dir):
+        return False
+    current = Path(own)
+    for part in parts:
+        current = current / part
+        try:
+            if os.path.samefile(current, git_dir):
+                return True
+        except OSError:      # the rest does not exist yet
+            break
+    return False
+
+
 def check_write(role: str, file_path: str, cwd: str | os.PathLike, root: Path = config.ROOT) -> str | None:
     """None if the role may edit file_path, otherwise the reason for the refusal.
 
@@ -68,7 +94,7 @@ def check_write(role: str, file_path: str, cwd: str | os.PathLike, root: Path = 
     target = Path(os.path.realpath(os.path.join(cwd, file_path)))
     if policy.is_inside(target, own):
         # A repository's .git (hooks, config) is executed by git later with other rights: never writable.
-        if ".git" in target.relative_to(os.path.realpath(own)).parts:
+        if _inside_git_dir(target, os.path.realpath(own)):
             return (f"{file_path} (-> {target}) is inside a .git directory. Hooks and git config run later with "
                     "other rights, so the agents never edit them. Describe the needed edit in `notes` of your report.")
         return None
@@ -141,7 +167,7 @@ def build_options(role: str, root: Path = config.ROOT, stderr=None) -> ClaudeAge
             "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0",   # as in v2: a long build must not go to the background
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         },
-        hooks={"PreToolUse": [HookMatcher(matcher="|".join(WRITE_TOOLS) + "|NotebookEdit",
+        hooks={"PreToolUse": [HookMatcher(matcher="|".join(GUARDED_TOOLS),
                                           hooks=[make_path_guard(role, root)], on_failure="block")]},
         output_format=OUTPUT_FORMAT,
         stderr=stderr,

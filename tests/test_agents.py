@@ -121,3 +121,34 @@ def test_report_accepts_valid():
 def test_report_rejects_invalid(bad):
     with pytest.raises(ReportError):
         AgentReport.from_json(bad) if isinstance(bad, str) else AgentReport.from_data(bad)
+
+
+@pytest.mark.parametrize("name", [".GIT/config", ".Git/hooks/pre-commit", "sub/.gIt/config", ".git/config", "a/.GIT"])
+def test_guard_denies_case_variants_of_git(clones, name):
+    cwd = clones / "KMP_template_web"
+    assert agents.check_write("web", name, cwd, clones)
+    assert agents.check_write("web", str(cwd / name), cwd, clones)
+
+
+def test_guard_denies_the_real_git_directory_under_another_spelling(clones):
+    # on a case-insensitive volume the filesystem itself says .GIT is .git; skipped elsewhere
+    cwd = clones / "KMP_template_web"
+    if not (cwd / ".GIT").exists():
+        pytest.skip("case-sensitive filesystem")
+    assert agents.check_write("web", ".GIT/config", cwd, clones)
+
+
+def test_guard_still_allows_names_that_only_contain_git(clones):
+    cwd = clones / "KMP_template_web"
+    for name in (".gitignore", ".github/workflows/x.yml", "src/digit.js", "gitlab/a.txt", ".gitattributes"):
+        assert agents.check_write("web", name, cwd, clones) is None, name
+
+
+@pytest.mark.parametrize("role", config.AGENT_ROLES)
+def test_every_write_tool_is_guarded_and_forbidden_or_absent(role):
+    options = agents.build_options(role)
+    matcher = options.hooks["PreToolUse"][0].matcher
+    assert set(matcher.split("|")) == {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+    assert options.hooks["PreToolUse"][0].on_failure == "block"
+    for tool in ("MultiEdit", "NotebookEdit"):
+        assert tool in options.disallowed_tools and tool not in options.tools and tool not in options.allowed_tools
