@@ -1,0 +1,113 @@
+{
+ "task": "fixture task (fails)",
+ "flags": {
+  "dry_run": false,
+  "parallel": false
+ },
+ "started": "2026-12-19T11:00:00+02:00",
+ "ended": "2026-12-19T11:03:00+02:00",
+ "plan": {},
+ "steps": [
+  {
+   "name": "preflight",
+   "started": "2026-12-19T11:00:00+02:00",
+   "ended": "2026-12-19T11:00:01+02:00",
+   "input": {},
+   "result": {
+    "dirty": {}
+   }
+  },
+  {
+   "name": "plan",
+   "started": "2026-12-19T11:00:01+02:00",
+   "ended": "2026-12-19T11:00:31+02:00",
+   "input": {},
+   "result": {
+    "plan": {},
+    "run": {
+     "session_id": "s",
+     "subtype": "success",
+     "is_error": false,
+     "duration_ms": 30000,
+     "duration_api_ms": 28000,
+     "num_turns": 5,
+     "total_cost_usd": 0.078,
+     "usage": {},
+     "model_usage": {
+      "claude-opus-5-5": {
+       "inputTokens": 1000,
+       "outputTokens": 2000,
+       "cacheReadInputTokens": 10000,
+       "cacheCreationInputTokens": 4000,
+       "cacheCreationEphemeral5mInputTokens": 0,
+       "cacheCreationEphemeral1hInputTokens": 4000
+      }
+     },
+     "permission_denials": [],
+     "stop_reason": "end_turn",
+     "terminal_reason": "completed",
+     "log_path": null
+    }
+   }
+  },
+  {
+   "name": "agent:ios",
+   "started": "2026-12-19T11:00:31+02:00",
+   "ended": "2026-12-19T11:01:31+02:00",
+   "input": {},
+   "result": {
+    "report": {
+     "status": "blocked",
+     "summary": "x",
+     "files_changed": [],
+     "notes": []
+    },
+    "run": {
+     "session_id": "s",
+     "subtype": "success",
+     "is_error": false,
+     "duration_ms": 60000,
+     "duration_api_ms": 50000,
+     "num_turns": 4,
+     "total_cost_usd": 0.0082,
+     "usage": {},
+     "model_usage": {
+      "claude-sonnet-5-5": {
+       "inputTokens": 100,
+       "outputTokens": 500,
+       "cacheReadInputTokens": 5000,
+       "cacheCreationInputTokens": 1000,
+       "cacheCreationEphemeral5mInputTokens": 1000,
+       "cacheCreationEphemeral1hInputTokens": 0
+      }
+     },
+     "permission_denials": [],
+     "stop_reason": "end_turn",
+     "terminal_reason": "completed",
+     "log_path": null
+    },
+    "verification": "ok"
+   }
+  },
+  {
+   "name": "agent:web",
+   "started": "2026-12-19T11:01:31+02:00",
+   "ended": "2026-12-19T11:03:00+02:00",
+   "input": {},
+   "result": null,
+   "error": "AgentRunError: run failed: subtype=error_max_turns"
+  }
+ ],
+ "outcome": {
+  "status": "stopped",
+  "reason": "blocked",
+  "detail": "ios: x",
+  "returns": {
+   "shared": 0,
+   "android": 0,
+   "ios": 0,
+   "desktop": 0,
+   "web": 0
+  }
+ }
+}

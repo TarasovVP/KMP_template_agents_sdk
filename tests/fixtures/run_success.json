@@ -1,0 +1,330 @@
+{
+ "task": "fixture task",
+ "flags": {
+  "dry_run": false,
+  "parallel": true
+ },
+ "started": "2026-12-19T10:00:00+02:00",
+ "ended": "2026-12-19T10:06:45+02:00",
+ "plan": {},
+ "steps": [
+  {
+   "name": "preflight",
+   "started": "2026-12-19T10:00:00+02:00",
+   "ended": "2026-12-19T10:00:01+02:00",
+   "input": {},
+   "result": {
+    "dirty": {}
+   }
+  },
+  {
+   "name": "plan",
+   "started": "2026-12-19T10:00:01+02:00",
+   "ended": "2026-12-19T10:00:41+02:00",
+   "input": {},
+   "result": {
+    "plan": {},
+    "run": {
+     "session_id": "s",
+     "subtype": "success",
+     "is_error": false,
+     "duration_ms": 40000,
+     "duration_api_ms": 38000,
+     "num_turns": 5,
+     "total_cost_usd": 0.078,
+     "usage": {},
+     "model_usage": {
+      "claude-opus-5-5": {
+       "inputTokens": 1000,
+       "outputTokens": 2000,
+       "cacheReadInputTokens": 10000,
+       "cacheCreationInputTokens": 4000,
+       "cacheCreationEphemeral5mInputTokens": 0,
+       "cacheCreationEphemeral1hInputTokens": 4000
+      }
+     },
+     "permission_denials": [],
+     "stop_reason": "end_turn",
+     "terminal_reason": "completed",
+     "log_path": null
+    }
+   }
+  },
+  {
+   "name": "agent:shared",
+   "started": "2026-12-19T10:00:41+02:00",
+   "ended": "2026-12-19T10:02:41+02:00",
+   "input": {},
+   "result": {
+    "report": {
+     "status": "done",
+     "summary": "s",
+     "files_changed": [
+      "f"
+     ],
+     "notes": []
+    },
+    "run": {
+     "session_id": "s",
+     "subtype": "success",
+     "is_error": false,
+     "duration_ms": 120000,
+     "duration_api_ms": 100000,
+     "num_turns": 10,
+     "total_cost_usd": 0.036,
+     "usage": {},
+     "model_usage": {
+      "claude-opus-5-5": {
+       "inputTokens": 500,
+       "outputTokens": 1000,
+       "cacheReadInputTokens": 20000,
+       "cacheCreationInputTokens": 2000,
+       "cacheCreationEphemeral5mInputTokens": 2000,
+       "cacheCreationEphemeral1hInputTokens": 0
+      }
+     },
+     "permission_denials": [],
+     "stop_reason": "end_turn",
+     "terminal_reason": "completed",
+     "log_path": null
+    },
+    "verification": "ok"
+   }
+  },
+  {
+   "name": "propagate",
+   "started": "2026-12-19T10:02:41+02:00",
+   "ended": "2026-12-19T10:03:11+02:00",
+   "input": {},
+   "result": {
+    "ok": true
+   }
+  },
+  {
+   "name": "agent:android",
+   "started": "2026-12-19T10:03:11+02:00",
+   "ended": "2026-12-19T10:04:11+02:00",
+   "input": {},
+   "result": {
+    "report": {
+     "status": "done",
+     "summary": "s",
+     "files_changed": [
+      "f"
+     ],
+     "notes": []
+    },
+    "run": {
+     "session_id": "s",
+     "subtype": "success",
+     "is_error": false,
+     "duration_ms": 60000,
+     "duration_api_ms": 50000,
+     "num_turns": 4,
+     "total_cost_usd": 0.0082,
+     "usage": {},
+     "model_usage": {
+      "claude-sonnet-5-5": {
+       "inputTokens": 100,
+       "outputTokens": 500,
+       "cacheReadInputTokens": 5000,
+       "cacheCreationInputTokens": 1000,
+       "cacheCreationEphemeral5mInputTokens": 1000,
+       "cacheCreationEphemeral1hInputTokens": 0
+      }
+     },
+     "permission_denials": [
+      {
+       "tool_name": "Write"
+      }
+     ],
+     "stop_reason": "end_turn",
+     "terminal_reason": "completed",
+     "log_path": null
+    },
+    "verification": "ok"
+   }
+  },
+  {
+   "name": "agent:ios",
+   "started": "2026-12-19T10:03:11+02:00",
+   "ended": "2026-12-19T10:03:51+02:00",
+   "input": {},
+   "result": {
+    "report": {
+     "status": "done",
+     "summary": "s",
+     "files_changed": [
+      "f"
+     ],
+     "notes": []
+    },
+    "run": {
+     "session_id": "s",
+     "subtype": "success",
+     "is_error": false,
+     "duration_ms": 40000,
+     "duration_api_ms": 30000,
+     "num_turns": 4,
+     "total_cost_usd": 0.0083,
+     "usage": {},
+     "model_usage": {
+      "claude-sonnet-5-5": {
+       "inputTokens": 100,
+       "outputTokens": 500,
+       "cacheReadInputTokens": 5000,
+       "cacheCreationInputTokens": 1000,
+       "cacheCreationEphemeral5mInputTokens": 1000,
+       "cacheCreationEphemeral1hInputTokens": 0
+      }
+     },
+     "permission_denials": [],
+     "stop_reason": "end_turn",
+     "terminal_reason": "completed",
+     "log_path": null
+    },
+    "verification": "ok"
+   }
+  },
+  {
+   "name": "agent:web",
+   "started": "2026-12-19T10:03:12+02:00",
+   "ended": "2026-12-19T10:03:42+02:00",
+   "input": {},
+   "result": {
+    "report": {
+     "status": "done",
+     "summary": "s",
+     "files_changed": [
+      "f"
+     ],
+     "notes": []
+    },
+    "run": {
+     "session_id": "s",
+     "subtype": "success",
+     "is_error": false,
+     "duration_ms": 30000,
+     "duration_api_ms": 20000,
+     "num_turns": 3,
+     "total_cost_usd": 0.001575,
+     "usage": {},
+     "model_usage": {
+      "claude-haiku-5-5": {
+       "inputTokens": 1000,
+       "outputTokens": 2000,
+       "cacheReadInputTokens": 10000,
+       "cacheCreationInputTokens": 3000,
+       "cacheCreationEphemeral5mInputTokens": 3000,
+       "cacheCreationEphemeral1hInputTokens": 0
+      }
+     },
+     "permission_denials": [],
+     "stop_reason": "end_turn",
+     "terminal_reason": "completed",
+     "log_path": null
+    },
+    "verification": "ok"
+   }
+  },
+  {
+   "name": "build_all",
+   "started": "2026-12-19T10:04:11+02:00",
+   "ended": "2026-12-19T10:05:11+02:00",
+   "input": {},
+   "result": {
+    "ok": false,
+    "projects": []
+   }
+  },
+  {
+   "name": "agent:android",
+   "started": "2026-12-19T10:05:11+02:00",
+   "ended": "2026-12-19T10:05:51+02:00",
+   "input": {},
+   "result": {
+    "report": {
+     "status": "done",
+     "summary": "s",
+     "files_changed": [
+      "f"
+     ],
+     "notes": []
+    },
+    "run": {
+     "session_id": "s",
+     "subtype": "success",
+     "is_error": false,
+     "duration_ms": 40000,
+     "duration_api_ms": 30000,
+     "num_turns": 4,
+     "total_cost_usd": 0.0082,
+     "usage": {},
+     "model_usage": {
+      "claude-sonnet-5-5": {
+       "inputTokens": 100,
+       "outputTokens": 500,
+       "cacheReadInputTokens": 5000,
+       "cacheCreationInputTokens": 1000,
+       "cacheCreationEphemeral5mInputTokens": 1000,
+       "cacheCreationEphemeral1hInputTokens": 0
+      }
+     },
+     "permission_denials": [],
+     "stop_reason": "end_turn",
+     "terminal_reason": "completed",
+     "log_path": null
+    },
+    "verification": "ok"
+   }
+  },
+  {
+   "name": "build_all",
+   "started": "2026-12-19T10:05:51+02:00",
+   "ended": "2026-12-19T10:06:41+02:00",
+   "input": {},
+   "result": {
+    "ok": true,
+    "projects": []
+   }
+  },
+  {
+   "name": "commit:shared",
+   "started": "2026-12-19T10:06:41+02:00",
+   "ended": "2026-12-19T10:06:42+02:00",
+   "input": {},
+   "result": {
+    "ok": true
+   }
+  },
+  {
+   "name": "commit:ios",
+   "started": "2026-12-19T10:06:42+02:00",
+   "ended": "2026-12-19T10:06:43+02:00",
+   "input": {},
+   "result": {
+    "ok": true
+   }
+  },
+  {
+   "name": "commit:android",
+   "started": "2026-12-19T10:06:43+02:00",
+   "ended": "2026-12-19T10:06:44+02:00",
+   "input": {},
+   "result": {
+    "ok": true
+   }
+  }
+ ],
+ "outcome": {
+  "status": "committed",
+  "commits": {},
+  "returns": {
+   "shared": 0,
+   "android": 1,
+   "ios": 0,
+   "desktop": 0,
+   "web": 0
+  }
+ }
+}

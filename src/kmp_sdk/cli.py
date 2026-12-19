@@ -30,6 +30,20 @@ def cmd_run(args) -> int:
     return 0 if outcome["status"] in ("committed", "dry_run") else 1
 
 
+def cmd_report(args) -> int:
+    from pathlib import Path
+
+    from .metrics import write_report
+    run_dir = Path(args.run_dir).resolve()
+    if not (run_dir / "run.json").is_file():
+        print(f"ERROR: no run.json in {run_dir}", file=sys.stderr)
+        return 2
+    _, text = write_report(run_dir)
+    print(text)
+    print(f"saved: {run_dir / 'report.json'}, {run_dir / 'report.md'}")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="kmp-sdk", description="KMP agent team on the Claude Agent SDK")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -40,10 +54,14 @@ def main(argv=None) -> int:
     mode.add_argument("--parallel", dest="parallel", action="store_true", default=True,
                       help="run the platform agents concurrently (default, as v2 did)")
     mode.add_argument("--sequential", dest="parallel", action="store_false", help="one platform agent after another")
+    report = sub.add_parser("report", help="metrics of a finished run: prints it, saves report.json and report.md")
+    report.add_argument("run_dir", help="runs/<timestamp>")
     agent = sub.add_parser("agent", help="run one agent on a task and print its report")
     agent.add_argument("role", choices=config.AGENT_ROLES)
     agent.add_argument("task")
     args = parser.parse_args(argv)
     if args.command == "agent":
         return cmd_agent(args)
+    if args.command == "report":
+        return cmd_report(args)
     return cmd_run(args)

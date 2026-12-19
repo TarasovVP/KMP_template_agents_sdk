@@ -1,0 +1,136 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from kmp_sdk import metrics
+
+FIX = Path(__file__).parent / "fixtures"
+TOKENS = {"input": 1000, "output": 2000, "cache_write_5m": 3000, "cache_write_1h": 4000, "cache_read": 10000}
+
+
+def load(name):
+    return json.loads((FIX / name).read_text())
+
+
+# hand computed, per million: tokens x price
+#   opus   : 1000*4 + 2000*20 + 3000*5 + 4000*8 + 10000*0.2   = 4000 + 40000 + 15000 + 32000 + 2000 = 93000
+#   sonnet : 1000*2 + 2000*10 + 3000*2.5 + 4000*4 + 10000*0.1 = 2000 + 20000 + 7500 + 16000 + 1000   = 46500
+#   haiku  : 1000*.1 + 2000*.5 + 3000*.125 + 10000*.01 (no 1h) = 100 + 1000 + 375 + 100 = 1575
+@pytest.mark.parametrize("model,expected", [("claude-opus-5-5", 0.093), ("claude-sonnet-5-5", 0.0465)])
+def test_cost_per_model(model, expected):
+    cost, warnings = metrics.cost_of(model, TOKENS)
+    assert cost == pytest.approx(expected, abs=1e-12) and warnings == []
+
+
+def test_cost_haiku_and_unpriced_one_hour_write():
+    cost, warnings = metrics.cost_of("claude-haiku-5-5", {**TOKENS, "cache_write_1h": 0})
+    assert cost == pytest.approx(0.001575, abs=1e-12) and warnings == []
+    cost, warnings = metrics.cost_of("claude-haiku-5-5", {**TOKENS, "cache_write_5m": 0, "cache_write_1h": 4000})
+    # 4000 x 0.125 = 500 (assumed 5-minute), plus 100 + 1000 + 100
+    assert cost == pytest.approx(0.0017, abs=1e-12) and "no 1-hour" in warnings[0]
+
+
+def test_unknown_model_is_an_error():
+    with pytest.raises(ValueError):
+        metrics.cost_of("claude-mystery-1", TOKENS)
+
+
+def test_cost_matches_the_real_dry_run_numbers():
+    # runs/20261219-191644: opus 14 in, 4661 out, 15911 1h write, 52917 read -> the SDK's costUSD 0.2311474
+    cost, _ = metrics.cost_of("claude-opus-5-5", {"input": 14, "output": 4661, "cache_write_5m": 0,
+                                                  "cache_write_1h": 15911, "cache_read": 52917})
+    assert cost == pytest.approx(0.2311474, abs=1e-9)
+
+
+def test_unsplit_cache_write_is_priced_as_5m_with_a_warning():
+    tokens, warnings = metrics.tokens_of({"cacheCreationInputTokens": 100, "inputTokens": 1})
+    assert tokens["cache_write_5m"] == 100 and "not split" in warnings[0]
+
+
+def test_success_aggregation_with_retries(tmp_path):
+    report = metrics.build_report(load("run_success.json"), tmp_path)
+    roles, totals = report["roles"], report["totals"]
+    assert roles["android"]["runs"] == 2                      # the retry is included
+    assert roles["android"]["cost_usd"] == pytest.approx(0.0164)
+    assert roles["planner"]["cost_usd"] == pytest.approx(0.078)
+    assert roles["shared"]["cost_usd"] == pytest.approx(0.036)
+    assert roles["web"]["cost_usd"] == pytest.approx(0.001575)
+    assert totals["cost_usd"] == pytest.approx(0.140175)
+    assert totals["sdk_cost_usd"] == pytest.approx(0.140275)
+    assert totals["difference_usd"] == pytest.approx(-0.0001)  # reported, not hidden
+    assert totals["retries"] == 1 and totals["agent_runs"] == 6
+    assert report["orchestrator_share"]["share"] == pytest.approx(0.078 / 0.140175)
+    assert report["denials"] == {"sdk_permission_denials": 1, "gate_refusals": 0, "server_denial_log": 0, "total": 1}
+    assert report["warnings"] == []
+    assert [r["role"] for r in report["rows"]][:2] == ["planner", "shared"]
+
+
+def test_token_totals_are_sums():
+    report = metrics.build_report(load("run_success.json"), Path("/nonexistent"))
+    t = report["totals"]["tokens"]
+    assert t["input"] == 1000 + 500 + 100 + 100 + 1000 + 100
+    assert t["output"] == 2000 + 1000 + 500 + 500 + 2000 + 500
+    assert t["cache_write_1h"] == 4000 and t["cache_write_5m"] == 2000 + 1000 * 3 + 3000
+    assert t["cache_read"] == 10000 + 20000 + 5000 * 3 + 10000
+
+
+def test_phase_timing():
+    report = metrics.build_report(load("run_success.json"), Path("/nonexistent"))
+    time, phases = report["time"], report["time"]["phases"]
+    assert time["wall_s"] == 405
+    assert phases["planning"]["wall_s"] == 40
+    assert phases["shared agent"]["wall_s"] == 120
+    assert phases["propagate"]["wall_s"] == 30
+    # android + ios + web overlap (union 60 s), then the android retry (40 s)
+    assert phases["platform agents"]["wall_s"] == 100
+    assert phases["platform agents"]["sum_s"] == 60 + 40 + 30 + 40
+    assert phases["build_all"]["wall_s"] == 110 and phases["commit"]["wall_s"] == 3
+    assert time["in_agent_runs_s"] == 40 + 120 + 100 and time["code_s"] == 405 - 260
+    assert time["builds_s"] == 140 and time["other_s"] == 2
+    assert time["api_s"] == pytest.approx(38 + 100 + 50 + 30 + 20 + 30)
+
+
+def test_denial_window(tmp_path):
+    (tmp_path / "logs").mkdir()
+    lines = [{"ts": "2026-12-19T08:01:00Z", "tool_name": "x"},      # 10:01 local: inside
+             {"ts": "2026-12-19T07:00:00Z", "tool_name": "y"},      # before the run
+             {"ts": "2026-12-19T09:00:00Z", "tool_name": "z"}]      # after the run
+    (tmp_path / "logs" / "hook-denials.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\nnot json\n")
+    report = metrics.build_report(load("run_success.json"), tmp_path)
+    assert report["denials"]["server_denial_log"] == 1 and report["denials"]["total"] == 2
+
+
+def test_failed_run_is_reported_honestly(tmp_path):
+    report = metrics.build_report(load("run_failed.json"), tmp_path)
+    assert report["outcome"]["reason"] == "blocked"
+    assert report["totals"]["cost_usd"] == pytest.approx(0.078 + 0.0082)
+    assert any(r.get("no_data") for r in report["runs"])
+    assert any("agent:web" in w and "no run data" in w for w in report["warnings"])
+    text = metrics.render(report)
+    assert "stopped (blocked)" in text and "no data" in text
+
+
+def test_render_and_write(tmp_path):
+    run_dir = tmp_path / "20261219-100000"
+    run_dir.mkdir()
+    (run_dir / "run.json").write_text((FIX / "run_success.json").read_text())
+    report, text = metrics.write_report(run_dir, tmp_path)
+    assert json.loads((run_dir / "report.json").read_text())["totals"]["retries"] == 1
+    assert (run_dir / "report.md").read_text().strip() == text.strip()
+    for needle in ("Orchestrator share of cost", "Planner share", "Time by phase", "android x2", "$0.140"):
+        assert needle in text
+
+
+def test_log_usage_counted_once_per_message_id(tmp_path):
+    log = tmp_path / "a.jsonl"
+    msg = lambda mid, out, tools: json.dumps({"_type": "AssistantMessage", "model": "claude-haiku-5-5", "message_id": mid,
+        "usage": {"input_tokens": 5, "output_tokens": out, "cache_read_input_tokens": 7,
+                  "cache_creation_input_tokens": 3, "cache_creation": {"ephemeral_5m_input_tokens": 3}},
+        "content": [{"_type": "ToolUseBlock", "id": t, "name": n} for t, n in tools]})
+    log.write_text("\n".join([msg("m1", 1, [("t1", "Read")]), msg("m1", 50, [("t1", "Read")]),
+                              msg("m2", 9, [("t2", "StructuredOutput"), ("t3", "mcp__kmp__search")])]))
+    out = metrics.read_log(str(log))
+    assert out["tokens"]["claude-haiku-5-5"] == {"input": 10, "output": 59, "cache_write_5m": 6, "cache_write_1h": 0,
+                                                  "cache_read": 14}
+    assert out["calls"] == 2        # t1 once, StructuredOutput ignored
