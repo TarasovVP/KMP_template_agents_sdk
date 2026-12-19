@@ -7,7 +7,7 @@ from kmp_mcp import policy
 from kmp_sdk import agents, config
 from kmp_sdk.agents import RunData
 from kmp_sdk.mcp_client import ToolRefused
-from kmp_sdk.orchestrator import Pipeline, normalize_reported, parse_status
+from kmp_sdk.orchestrator import Pipeline, check_ignored_outputs, normalize_reported, parse_status
 from kmp_sdk.plan import Plan
 from kmp_sdk.reports import AgentReport, ReportError
 from kmp_sdk.runlog import RunRecord
@@ -111,7 +111,8 @@ def env(tmp_path):
         session = FakeSession(tmp_path, builds, propagates, dirty)
         runner = FakeRunner(session, plan, behaviors)
         record = RunRecord("task", {}, tmp_path / "runs")
-        pipeline = Pipeline(session, runner, record, tmp_path, parallel=parallel, max_returns=max_returns)
+        pipeline = Pipeline(session, runner, record, tmp_path, parallel=parallel, max_returns=max_returns,
+                            check_ignored=lambda root: [])
         return session, runner, record, pipeline
     return build
 
@@ -410,3 +411,44 @@ def test_retry_that_still_changes_nothing_and_reports_nothing_still_fails(env):
     outcome = run(pipe)
     assert outcome["reason"] == "verification_failed" and "f_web.txt" in outcome["detail"]
     assert "commit" not in session.names()
+
+
+def _git_repo(path, gitignore="", tracked=()):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    (path / ".gitignore").write_text(gitignore)
+    for name in tracked:
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text("x")
+    subprocess.run(["git", "-C", str(path), "add", "-f", "."], check=True)
+
+
+def test_this_repository_ignores_what_the_server_and_builds_write():
+    from kmp_mcp import core
+    root = config.ROOT
+    assert check_ignored_outputs(root) == []
+    import subprocess
+    derived = core.xcodebuild(root)[core.xcodebuild(root).index("-derivedDataPath") + 1]
+    locations = [Path(derived) / "Build/x", core.Harness(root).state_file, root / "logs/20261219-000000/ios.log",
+                 root / "runs/20261219-000000/run.json", root / ".kotlin/errors/x", root / ".gradle/x"]
+    for location in locations:
+        rel = str(Path(location).relative_to(root))
+        assert subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", rel]).returncode == 0, rel
+    assert subprocess.run(["git", "-C", str(root), "ls-files", "--", ".build", "logs", "runs"],
+                          capture_output=True, text=True).stdout == ""
+
+
+def test_check_ignored_outputs_finds_problems(tmp_path):
+    _git_repo(tmp_path / "a", gitignore="logs/\nruns/\n")                       # .build/ missing
+    assert any(".build" in p and "not git-ignored" in p for p in check_ignored_outputs(tmp_path / "a"))
+    _git_repo(tmp_path / "b", gitignore=".build/\nlogs/\nruns/\n", tracked=[".build/ios-dd/f"])
+    assert any("tracked files" in p for p in check_ignored_outputs(tmp_path / "b"))
+    _git_repo(tmp_path / "c", gitignore=".build/\nlogs/\nruns/\n")
+    assert check_ignored_outputs(tmp_path / "c") == []
+
+
+def test_preflight_stops_when_outputs_are_not_ignored(env):
+    session, runner, record, pipe = env(make_plan())
+    pipe.check_ignored = lambda root: [".build/ios-dd/x is not git-ignored"]
+    outcome = run(pipe)
+    assert outcome["reason"] == "harness_not_ignored" and runner.calls == [] and session.names() == []

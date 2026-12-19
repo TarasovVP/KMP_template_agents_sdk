@@ -134,3 +134,28 @@ def test_log_usage_counted_once_per_message_id(tmp_path):
     assert out["tokens"]["claude-haiku-5-5"] == {"input": 10, "output": 59, "cache_write_5m": 6, "cache_write_1h": 0,
                                                   "cache_read": 14}
     assert out["calls"] == 2        # t1 once, StructuredOutput ignored
+
+
+def test_sleep_gap_is_flagged():
+    import copy
+    record = load("run_success.json")
+    assert metrics.build_report(record, Path("/nonexistent"))["sleep_gaps"] == []       # normal run: no flag
+    slept = copy.deepcopy(record)
+    shared = next(s for s in slept["steps"] if s["name"] == "agent:shared")
+    shared["ended"] = "2026-12-19T10:17:41+02:00"                  # 1020 s wall, the SDK counted 120 s
+    prop = next(s for s in slept["steps"] if s["name"] == "propagate")
+    prop["started"], prop["ended"] = "2026-12-19T10:17:41+02:00", "2026-12-19T10:32:06+02:00"
+    prop["result"] = {"ok": True, "duration_s": 8.6}               # 865 s wall, 8.6 s of work
+    report = metrics.build_report(slept, Path("/nonexistent"))
+    assert [g["step"] for g in report["sleep_gaps"]] == ["agent:shared", "propagate"]
+    assert report["sleep_gaps"][1]["gap_s"] == pytest.approx(865 - 8.6)
+    assert any("probably slept" in w for w in report["warnings"])
+    text = metrics.render(report)
+    assert "WALL TIMES NOT COMPARABLE" in text and "Clock gaps" in text
+
+
+def test_small_differences_are_not_gaps():
+    record = load("run_success.json")
+    step = next(s for s in record["steps"] if s["name"] == "agent:shared")
+    step["ended"] = "2026-12-19T10:03:00+02:00"       # +19 s on 120 s: under both thresholds
+    assert metrics.sleep_gaps(record) == []

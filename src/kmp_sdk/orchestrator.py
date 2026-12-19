@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import os
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
@@ -61,6 +62,25 @@ def normalize_reported(path: str, clone: Path, repo_dir: str, changed: set[str] 
     return path
 
 
+# Where the builds and the kmp-mcp server write inside the harness repository. The commit gate fingerprints that
+# repository (HEAD, status, diff, untracked files), so anything written there during a build must be git-ignored.
+OUTPUT_PATHS = (".build/ios-dd/x", "logs/mcp-state.json", "runs/x/run.json")
+OUTPUT_DIRS = (".build", "logs", "runs")
+
+
+def check_ignored_outputs(root: Path) -> list[str]:
+    """Problems that would make the commit gate refuse after a green build; empty if there are none."""
+    problems = []
+    for path in OUTPUT_PATHS:
+        if subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", path]).returncode != 0:
+            problems.append(f"{path} is not git-ignored")
+    tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--", *OUTPUT_DIRS], capture_output=True,
+                             text=True).stdout.split()
+    if tracked:
+        problems.append(f"{len(tracked)} tracked files under {', '.join(OUTPUT_DIRS)}, e.g. {tracked[0]}")
+    return problems
+
+
 def is_propagation_artifact(role: str, path: str) -> bool:
     """What propagate() leaves in ios: the XCFramework and its revision file. v2's runs started with these modified
     (the preparation ran propagate), and they are committed together with the shared revision."""
@@ -77,8 +97,9 @@ def format_errors(project: dict) -> str:
 
 class Pipeline:
     def __init__(self, session, run_agent, record: RunRecord, root: Path = config.ROOT, parallel: bool = True,
-                 max_returns: int = MAX_RETURNS):
+                 max_returns: int = MAX_RETURNS, check_ignored=check_ignored_outputs):
         self.session, self.run_agent, self.record = session, run_agent, record
+        self.check_ignored = check_ignored
         self.root, self.parallel, self.max_returns = root, parallel, max_returns
         self.returns = {role: 0 for role in config.AGENT_ROLES}
         self.tasks: dict[str, str] = {}
@@ -279,7 +300,12 @@ class Pipeline:
                     dirty = {role: sorted(p for p in paths if not is_propagation_artifact(role, p))
                              for role, paths in dirty.items()}
                     dirty = {role: paths for role, paths in dirty.items() if paths}
-                    step["result"] = {"dirty": dirty, "propagation_artifacts": {r: p for r, p in artifacts.items() if p}}
+                    ignored = self.check_ignored(self.root)
+                    step["result"] = {"dirty": dirty, "propagation_artifacts": {r: p for r, p in artifacts.items() if p},
+                                      "ignored_outputs_problems": ignored}
+                if ignored:
+                    raise Stop("harness_not_ignored", "build outputs would change the harness repository and make "
+                               "the commit gate refuse: " + "; ".join(ignored))
                 if dirty:
                     raise Stop("dirty_start", f"uncommitted changes (not ours to touch or commit): {dirty}")
             plan = await self.make_plan(task)

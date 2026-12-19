@@ -21,6 +21,9 @@ PRICES = {
 }
 HAIKU_PROMPT_LIMIT = 100_000
 ROLE_ORDER = ("planner", "shared", "android", "ios", "desktop", "web")
+# A step whose wall time (clock times of the run record) is far above the time its own tool or the SDK counted is
+# flagged: the machine slept, or the clock jumped. Those tools time themselves with a clock that stops during sleep.
+GAP_FACTOR, GAP_MIN_S = 2.0, 60.0
 PHASES = (("planning", ("plan",)), ("shared agent", ("agent:shared",)), ("propagate", ("propagate",)),
           ("platform agents", tuple(f"agent:{r}" for r in ("android", "ios", "desktop", "web"))),
           ("build_all", ("build_all",)), ("commit", ("commit:",)))
@@ -152,6 +155,27 @@ def denials_in_window(root: Path, start: datetime, end: datetime) -> list[dict]:
     return found
 
 
+def sleep_gaps(record: dict) -> list[dict]:
+    """Steps whose wall time is far above the work their own tool or the SDK counted."""
+    gaps = []
+    for step in record["steps"]:
+        if not (step.get("started") and step.get("ended")):
+            continue
+        result = step.get("result") or {}
+        if _role_of(step["name"]):
+            active = ((result.get("run") or {}).get("duration_ms") or 0) / 1000
+        elif step["name"] == "propagate":
+            active = result.get("duration_s") or 0
+        elif step["name"] == "build_all":
+            active = sum(p.get("duration_s") or 0 for p in result.get("projects", []))
+        else:
+            continue
+        wall = (_time(step["ended"]) - _time(step["started"])).total_seconds()
+        if active and wall - active > GAP_MIN_S and wall > GAP_FACTOR * active:
+            gaps.append({"step": step["name"], "wall_s": wall, "active_s": active, "gap_s": wall - active})
+    return gaps
+
+
 def build_report(record: dict, root: Path = config.ROOT) -> dict:
     warnings: list[str] = []
     runs = []
@@ -190,6 +214,12 @@ def build_report(record: dict, root: Path = config.ROOT) -> dict:
             "permission_denials": len(data.get("permission_denials") or []),
             "subtype": data.get("subtype"), "log_tokens_differ": {m: d for m, d in log_diff.items() if d},
         })
+
+    gaps = sleep_gaps(record)
+    for gap in gaps:
+        warnings.append(f"{gap['step']}: wall time {gap['wall_s']:.0f} s but only {gap['active_s']:.0f} s of work "
+                        f"counted by its own tool/SDK: the machine probably slept for about {gap['gap_s']:.0f} s. "
+                        "Wall times of this run are not comparable.")
 
     # per role and model, retries included
     rows: dict[tuple, dict] = {}
@@ -250,7 +280,7 @@ def build_report(record: dict, root: Path = config.ROOT) -> dict:
                    "retries": sum(returns.values()), "retries_by_role": returns},
         "orchestrator_share": {"planner_cost_usd": planner_cost, "share": planner_cost / cost if cost else None,
                                "code_driven_tokens": 0},
-        "time": time,
+        "time": time, "sleep_gaps": gaps,
         "denials": {"sdk_permission_denials": denials_sdk, "gate_refusals": gate_refusals,
                     "server_denial_log": len(server), "total": denials_sdk + gate_refusals + len(server)},
         "prices_per_million": PRICES, "warnings": warnings,
@@ -309,6 +339,9 @@ def render(report: dict) -> str:
                ["Denials (SDK + commit gate + kmp-mcp log)",
                 f"{report['denials']['total']} ({report['denials']['sdk_permission_denials']} + "
                 f"{report['denials']['gate_refusals']} + {report['denials']['server_denial_log']})"],
+               ["Clock gaps (suspected sleep)", "none" if not report["sleep_gaps"] else
+                f"{len(report['sleep_gaps'])} steps, {sum(g['gap_s'] for g in report['sleep_gaps']):.0f} s: "
+                "WALL TIMES NOT COMPARABLE"],
                ["Agent runs / total tool calls / turns", f"{tot['agent_runs']} / {tot['calls']} / {tot['turns']}"],
                ["Total tokens in / out", f"{fmt(tok['input'])} / {fmt(tok['output'])}"],
                ["Total tokens cache write / read", f"{fmt(write)} / {fmt(tok['cache_read'])}"],
