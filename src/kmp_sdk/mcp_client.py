@@ -5,6 +5,7 @@ its rules and the commit gate stay in force. The gate state lives in <root>/logs
 call, but one session for the whole run keeps a single server process (and its lock) for all calls.
 """
 import json
+import os
 from contextlib import AsyncExitStack
 from pathlib import Path
 
@@ -28,7 +29,10 @@ class OrchestratorSession:
 
     async def __aenter__(self) -> "OrchestratorSession":
         params = StdioServerParameters(command=str(config.KMP_MCP),
-                                       args=["serve", "--role", "orchestrator", "--root", str(self.root)])
+                                       args=["serve", "--role", "orchestrator", "--root", str(self.root)],
+                                       # the MCP client passes only a few safe variables by default; the builds
+                                       # need ANDROID_HOME, JAVA_HOME, the Xcode and npm setup of the environment
+                                       env=dict(os.environ))
         read, write = await self._stack.enter_async_context(stdio_client(params))
         self._session = await self._stack.enter_async_context(ClientSession(read, write))
         await self._session.initialize()
