@@ -153,4 +153,4 @@ pinned to `15fb2dcd200f26b573f112107e46793ce144579c`. Other versions were not tr
 
 ## License
 
-MIT, as declared in `pyproject.toml`.
+MIT, see [LICENSE](LICENSE).
