@@ -119,19 +119,19 @@ Tests (no Xcode, Gradle, Maven, npm, network or cloned projects needed): `uv run
 
 ## Results
 
-The OS-version task (the v1/v2 benchmark task), from the same start commits. v1 and v2 ran once; v3 ran twice: the
-measured run on the code of commit `af0cb35`, and a control run on the final code (`01413e0`), after a Gradle cache rebuild.
+The OS-version task (the v1/v2 benchmark task), from the same start commits, one run per version. v3 was measured on the
+code in this repository (commit `01413e0`).
 
-| | v1 | v2 | v3 measured | v3 control |
-|---|---|---|---|---|
-| Wall time | 6:17 | 5:32 | 3:35 | 4:06 |
-| Total cost | $1.387 | $1.167 | $0.665 | $0.700 |
-| Coordination (v1/v2 orchestrator, v3 planner) | $0.927 | $0.787 | $0.331 | $0.316 |
+| | v1 | v2 | v3 |
+|---|---|---|---|
+| Wall time | 6:17 | 5:32 | 4:06 |
+| Total cost | $1.387 | $1.167 | $0.70 |
+| Coordination (v1/v2 orchestrator, v3 planner) | $0.927 | $0.787 | $0.32 |
+| Coordination share of the cost | 66.9% | 67.5% | 45.1% |
 
-Against v2, v3 cost 40-43% less and took 26-35% less time; against v1, 49-52% less cost and 35-43% less time (range of the
-two v3 runs). Five commits, no retries, no denials in both v3 runs; build and smokes green. This is **one run each of v1 and
-v2 and two of v3**, and the shares of cost are not the same quantity in v3. The comparison, the verification of both results
-and the caveats are in [docs/benchmark.md](docs/benchmark.md).
+v3 against v2: cost -40.0%, wall time -25.9%. Against v1: cost -49.5%, wall time -34.7%. Five commits, no retries, no
+denials; build and smokes green. This is **one run per version**, and the shares of cost are not the same quantity in v3.
+The comparison, the verification of the result and the caveats are in [docs/benchmark.md](docs/benchmark.md).
 
 ## Documentation
 
@@ -161,12 +161,11 @@ pinned to `15fb2dcd200f26b573f112107e46793ce144579c`. Other versions were not tr
   repositories), so `propagate`, `build_all` and `commit` are removed with `disallowed_tools`, not by the server. For
   the five agents the server enforces which tools exist (an ios agent has no `build_android`); where they may edit is
   enforced by the path guard hook in this process, and what they may read is not limited.
-- **One benchmark run each of v1 and v2, two of v3**, on one task and one machine; the measured v3 run came after three
-  excluded attempts (one interrupted, one stopped by the start check, one refused by the commit gate for a harness bug that
-  is fixed) and the control run after one excluded attempt (a deleted Gradle cache). The planner was measured
-  as it is (Opus, no cap on its turns at that time; it has one now); no cheaper planner was tried. The retry path was exercised by tests and by the
-  excluded attempts, not by either v3 run.
-- **`--sequential` and `--parallel`:** the measured run used the default `--parallel`; `--sequential` was only tested
+- **One benchmark run per version**, on one task and one machine; no spread is known. The v3 run came after an excluded
+  attempt that stopped because a Gradle cache had been deleted (the caches were rebuilt before the run). The planner was
+  measured as it is (Opus, the 60-turn limit never reached); no cheaper planner was tried. The retry path was exercised by
+  tests, not by the v3 run.
+- **`--sequential` and `--parallel`:** the v3 run used the default `--parallel`; `--sequential` was only tested
   with fakes.
 - **One commit message** for every repository.
 - **Environment failures go to an agent.** When `propagate` or a build fails for a reason outside the code (no network,
