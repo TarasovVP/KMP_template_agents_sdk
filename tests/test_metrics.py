@@ -149,7 +149,7 @@ def test_sleep_gap_is_flagged():
     report = metrics.build_report(slept, Path("/nonexistent"))
     assert [g["step"] for g in report["sleep_gaps"]] == ["agent:shared", "propagate"]
     assert report["sleep_gaps"][1]["gap_s"] == pytest.approx(865 - 8.6)
-    assert any("probably slept" in w for w in report["warnings"])
+    assert any("slept for about" in w and "estimated" in w for w in report["warnings"])
     text = metrics.render(report)
     assert "WALL TIMES NOT COMPARABLE" in text and "Clock gaps" in text
 
@@ -159,3 +159,67 @@ def test_small_differences_are_not_gaps():
     step = next(s for s in record["steps"] if s["name"] == "agent:shared")
     step["ended"] = "2026-12-19T10:03:00+02:00"       # +19 s on 120 s: under both thresholds
     assert metrics.sleep_gaps(record) == []
+
+
+def clock_record(steps, total_awake, total_wall=None):
+    """steps: (name, wall_s, awake_s); consecutive, started at 10:00:00."""
+    from datetime import datetime, timedelta
+    t0 = datetime.fromisoformat("2026-12-19T10:00:00+02:00")
+    t, awake, out = t0, 1000.0, []
+    for name, wall, awake_s in steps:
+        out.append({"name": name, "started": t.isoformat(), "ended": (t + timedelta(seconds=wall)).isoformat(),
+                    "awake_start_s": awake, "awake_end_s": awake + awake_s, "input": {}, "result": None})
+        t, awake = t + timedelta(seconds=wall), awake + awake_s
+    end = t + timedelta(seconds=(total_wall or 0) - (t - t0).total_seconds()) if total_wall else t
+    return {"task": "t", "flags": {}, "started": t0.isoformat(), "ended": end.isoformat(), "plan": None,
+            "awake_start_s": 1000.0, "awake_end_s": 1000.0 + total_awake, "steps": out, "outcome": {"status": "committed"}}
+
+
+def test_sleep_is_measured_with_the_awake_clock_even_when_the_estimate_would_miss_it():
+    # a 2-minute sleep inside a 4-minute agent step: the old estimate (wall > 2 x work) does not see it
+    record = clock_record([("preflight", 1, 1), ("agent:shared", 360, 240), ("commit:web", 2, 2)], total_awake=243)
+    gaps = metrics.sleep_gaps(record)
+    assert [(g["step"], g["source"]) for g in gaps] == [("agent:shared", "clock")]
+    assert gaps[0]["gap_s"] == pytest.approx(120)
+    report = metrics.build_report(record, Path("/nonexistent"))
+    assert any("measured" in w and "120 s" in w for w in report["warnings"])
+    assert "WALL TIMES NOT COMPARABLE" in metrics.render(report)
+
+
+def test_sleep_between_steps_and_in_untimed_steps_is_found():
+    record = clock_record([("preflight", 1, 1), ("commit:web", 90, 2)], total_awake=3)      # commit steps are not estimated
+    assert [g["step"] for g in metrics.sleep_gaps(record)] == ["commit:web"]
+    record = clock_record([("preflight", 1, 1), ("plan", 40, 40)], total_awake=61, total_wall=41 + 600)
+    gaps = metrics.sleep_gaps(record)
+    assert [g["step"] for g in gaps] == ["(between steps)"] and gaps[0]["gap_s"] == pytest.approx(600 - 20)
+
+
+def test_no_sleep_no_flag_with_the_awake_clock():
+    record = clock_record([("preflight", 1, 1), ("agent:shared", 134, 133.2), ("build_all", 12, 11.9)],
+                          total_awake=146.1)
+    assert metrics.sleep_gaps(record) == []
+    assert metrics.render(metrics.build_report(record, Path("/nonexistent"))).count("none") >= 1
+
+
+def test_the_record_stores_both_clocks(tmp_path):
+    from kmp_sdk.runlog import RunRecord, awake
+    first = awake()
+    record = RunRecord("task", {}, tmp_path / "runs")
+    with record.step("preflight"):
+        pass
+    record.finish({"status": "committed"})
+    data = record.data
+    assert data["awake_start_s"] >= first and data["awake_end_s"] >= data["awake_start_s"]
+    step = data["steps"][0]
+    assert step["awake_end_s"] >= step["awake_start_s"] >= data["awake_start_s"]
+    assert metrics.sleep_gaps(data) == []                       # a real, short run: no drift
+
+
+def test_the_awake_clock_is_the_one_that_stops_in_sleep():
+    import sys
+    import time
+    from kmp_sdk.runlog import awake
+    if sys.platform == "darwin":
+        assert hasattr(time, "CLOCK_UPTIME_RAW")                # not the continuous clock that counts sleep
+        assert abs(awake() - time.clock_gettime(time.CLOCK_UPTIME_RAW)) < 1
+    assert awake() > 0

@@ -1,9 +1,17 @@
 """The run record: runs/<timestamp>/run.json, rewritten after every step, so a crashed run still leaves its trail."""
 import json
 import os
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+
+
+def awake() -> float:
+    """Seconds on a clock that does NOT run while the machine sleeps (CLOCK_UPTIME_RAW on macOS; CLOCK_MONOTONIC on
+    Linux). Compared with the wall clock of the same instants it measures the time the machine slept."""
+    clock = getattr(time, "CLOCK_UPTIME_RAW", None)
+    return time.clock_gettime(clock) if clock is not None else time.monotonic()
 
 
 def now() -> str:
@@ -71,6 +79,7 @@ class RunRecord:
         self.dir.mkdir(parents=True)
         self.path = self.dir / "run.json"
         self.data = {"task": task, "flags": flags, "started": now(), "ended": None, "plan": None, "steps": [],
+                     "awake_start_s": awake(), "awake_end_s": None,
                      "outcome": None}
         self.save()
 
@@ -82,7 +91,8 @@ class RunRecord:
     @contextmanager
     def step(self, name: str, **input_data):
         """A step with start/end time, its input, and whatever the caller puts in step['result']."""
-        step = {"name": name, "started": now(), "ended": None, "input": input_data, "result": None}
+        step = {"name": name, "started": now(), "awake_start_s": awake(), "ended": None, "awake_end_s": None,
+                "input": input_data, "result": None}
         self.data["steps"].append(step)
         self.save()
         self.log(f"{name}: {safe(describe_start, name, input_data)}")
@@ -92,7 +102,7 @@ class RunRecord:
             step["error"] = f"{type(error).__name__}: {error}"
             raise
         finally:
-            step["ended"] = now()
+            step["ended"], step["awake_end_s"] = now(), awake()
             self.save()
             self.log(f"{name}: {safe(describe_end, step)}")
 
@@ -110,7 +120,7 @@ class RunRecord:
 
     def finish(self, outcome: dict) -> None:
         self.data["outcome"] = outcome
-        self.data["ended"] = now()
+        self.data["ended"], self.data["awake_end_s"] = now(), awake()
         self.save()
         detail = f" ({outcome['reason']}: {str(outcome.get('detail', ''))[:300]})" if outcome.get("reason") else ""
         committed = outcome.get("commits")

@@ -23,7 +23,10 @@ HAIKU_PROMPT_LIMIT = 100_000
 ROLE_ORDER = ("planner", "shared", "android", "ios", "desktop", "web")
 # A step whose wall time (clock times of the run record) is far above the time its own tool or the SDK counted is
 # flagged: the machine slept, or the clock jumped. Those tools time themselves with a clock that stops during sleep.
+# Records written before the awake clock was added fall back to this estimate.
 GAP_FACTOR, GAP_MIN_S = 2.0, 60.0
+# With the awake clock the drift is measured, so a small threshold is enough (clock adjustments are milliseconds).
+SLEEP_MIN_S = 5.0
 PHASES = (("planning", ("plan",)), ("shared agent", ("agent:shared",)), ("propagate", ("propagate",)),
           ("platform agents", tuple(f"agent:{r}" for r in ("android", "ios", "desktop", "web"))),
           ("build_all", ("build_all",)), ("commit", ("commit:",)))
@@ -155,8 +158,33 @@ def denials_in_window(root: Path, start: datetime, end: datetime) -> list[dict]:
     return found
 
 
+def clock_gaps(record: dict) -> list[dict]:
+    """Sleep measured with two clocks: the wall clock and a clock that stops while the machine sleeps (see
+    runlog.awake). Per step, and for the time between steps. Empty for a record without the awake clock."""
+    gaps, accounted = [], 0.0
+    for step in record["steps"]:
+        if step.get("awake_start_s") is None or step.get("awake_end_s") is None or not step.get("ended"):
+            continue
+        wall = (_time(step["ended"]) - _time(step["started"])).total_seconds()
+        drift = wall - (step["awake_end_s"] - step["awake_start_s"])
+        accounted += drift
+        if drift > SLEEP_MIN_S:
+            gaps.append({"step": step["name"], "wall_s": wall, "active_s": wall - drift, "gap_s": drift,
+                         "source": "clock"})
+    if record.get("awake_start_s") is not None and record.get("awake_end_s") is not None and record.get("ended"):
+        total = (_time(record["ended"]) - _time(record["started"])).total_seconds()
+        between = total - (record["awake_end_s"] - record["awake_start_s"]) - accounted
+        if between > SLEEP_MIN_S:
+            gaps.append({"step": "(between steps)", "wall_s": total, "active_s": total - between, "gap_s": between,
+                         "source": "clock"})
+    return gaps
+
+
 def sleep_gaps(record: dict) -> list[dict]:
-    """Steps whose wall time is far above the work their own tool or the SDK counted."""
+    """Suspected sleep. Measured from the two clocks when the record has them; otherwise estimated: a step whose wall
+    time is far above the work its own tool or the SDK counted (records of runs before the awake clock existed)."""
+    if record.get("awake_start_s") is not None:
+        return clock_gaps(record)
     gaps = []
     for step in record["steps"]:
         if not (step.get("started") and step.get("ended")):
@@ -172,7 +200,8 @@ def sleep_gaps(record: dict) -> list[dict]:
             continue
         wall = (_time(step["ended"]) - _time(step["started"])).total_seconds()
         if active and wall - active > GAP_MIN_S and wall > GAP_FACTOR * active:
-            gaps.append({"step": step["name"], "wall_s": wall, "active_s": active, "gap_s": wall - active})
+            gaps.append({"step": step["name"], "wall_s": wall, "active_s": active, "gap_s": wall - active,
+                         "source": "estimate"})
     return gaps
 
 
@@ -217,9 +246,12 @@ def build_report(record: dict, root: Path = config.ROOT) -> dict:
 
     gaps = sleep_gaps(record)
     for gap in gaps:
-        warnings.append(f"{gap['step']}: wall time {gap['wall_s']:.0f} s but only {gap['active_s']:.0f} s of work "
-                        f"counted by its own tool/SDK: the machine probably slept for about {gap['gap_s']:.0f} s. "
-                        "Wall times of this run are not comparable.")
+        how = ("measured: the wall clock ran {gap:.0f} s more than a clock that stops during sleep"
+               if gap["source"] == "clock" else
+               "estimated: wall time far above the {active:.0f} s of work its own tool/SDK counted")
+        warnings.append(f"{gap['step']}: the machine slept for about {gap['gap_s']:.0f} s ("
+                        + how.format(gap=gap["gap_s"], active=gap["active_s"])
+                        + "). Wall times of this run are not comparable.")
 
     # per role and model, retries included
     rows: dict[tuple, dict] = {}
