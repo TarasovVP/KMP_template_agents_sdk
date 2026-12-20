@@ -6,6 +6,15 @@ web `2244465`) and ran once. v1 = Claude Code agents with Bash + hooks, v2 = the
 v3 = this repository: the orchestrator is Python code on the Claude Agent SDK, the LLM only plans and edits, and each
 agent has its own `kmp-mcp --role` server. v3 data: `runs/20261219-204354/run.json` and `report.md`.
 
+**The v3 run was measured on the code of commit `af0cb35`** ("Check ignored build outputs and flag sleep gaps"). The
+commits after it are robustness fixes made after a code review; none of them was part of the measurement, and no
+benchmark run was repeated on them: path guard against case variants of `.git`, committing only verified changes,
+partial commits in the outcome, one change baseline per agent per run, agent timeouts / a cost cap / a planner turn limit,
+a run lock and recorded crashes, refusing a detached HEAD, a sleep clock, stricter build and commit failure handling,
+a report that survives partial records, contract tests against the real commit gate, and documentation. The ones that can
+change what a normal run does are the planner's turn limit (60; it used 21 turns) and cost caps, and the rule that
+iOS propagation artifacts are committed only when shared changed (it did in the measured run).
+
 ## Comparison
 
 v1/v2 figures are copied from the earlier v1/v2 comparison (Phase C of session `1c86ea9e`); v3 figures come from `runs/20261219-204354/report.json`.
@@ -69,7 +78,7 @@ ios 2.6 s, web 1.5 s); `propagate` ok in 5.6 s. The commit gate accepted all fiv
 
 | Check | Result |
 |---|---|
-| `smoke_web` browser (stubbed navigator) | ok, `getOsVersion() = Unknown` |
+| `smoke_web` browser | ok, `getOsVersion() = Unknown` |
 | `smoke_web` node | ok, `getOsVersion() = Node (darwin)` |
 | `smoke_desktop` | ok, `getOsVersion() = Mac OS X 26.0.1` |
 | `exported_api(swift)` | `getOsVersion()` on `SystemInfo` (`shared.h:174`) |
@@ -110,4 +119,4 @@ platform, `getInfo()` unchanged.
 the helper functions and regex constants.
 
 **Extra or missing files:** none in shared, android, desktop or web. ios has one extra modified file in v3,
-`shared.xcframework/Info.plist`, whose only change is the order of its two library entries (likely a Gradle ordering effect; v2's prepared state showed the same file as ordering-only noise in an earlier run); the binaries and headers differ from v2's only because the shared sources differ.
+`shared.xcframework/Info.plist`, whose only change is the order of its two library entries (an ordering change; the cause was not investigated); the binaries and headers differ from v2's only because the shared sources differ.

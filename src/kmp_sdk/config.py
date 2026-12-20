@@ -1,5 +1,6 @@
 """Paths, roles, models and limits of a run."""
 import os
+import sys
 from pathlib import Path
 
 # The repository root: this file is <root>/src/kmp_sdk/config.py. KMP_SDK_ROOT overrides it.
@@ -7,7 +8,9 @@ ROOT = Path(os.environ.get("KMP_SDK_ROOT") or Path(__file__).resolve().parents[2
 
 PROMPTS_DIR = ROOT / "prompts"
 LOGS_DIR = ROOT / "logs"
-KMP_MCP = ROOT / ".venv" / "bin" / "kmp-mcp"
+# The kmp-mcp script of the environment that runs kmp-sdk (next to its Python; not resolved: a venv's python is a
+# symlink). So a different venv location (UV_PROJECT_ENVIRONMENT, a plain `pip install -e .`) works as well.
+KMP_MCP = Path(sys.executable).parent / "kmp-mcp"
 
 # Roles whose agents edit code (the roles of kmp_mcp.policy, without the orchestrator).
 AGENT_ROLES = ("shared", "android", "ios", "desktop", "web")

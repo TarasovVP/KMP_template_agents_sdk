@@ -59,24 +59,43 @@ Details and every stop reason: [docs/pipeline.md](docs/pipeline.md).
 
 macOS (the iOS part needs Xcode), Xcode, JDK 17, Maven, Node 18+, the Android SDK, Python 3.12+ with
 [uv](https://docs.astral.sh/uv/), and a Claude login (see [Limitations](#limitations)). These are the requirements of
-the `kmp-mcp` build tools, which v3 reuses.
+the `kmp-mcp` build tools, which v3 reuses. The first build downloads Gradle, Maven and npm dependencies, so it needs
+network access.
 
 ## Install
 
+One-time machine setup (skip what you have):
+
 ```
-git clone <this repository> ~/kmp-agents-sdk
+sudo xcodebuild -license accept             # Xcode: accept the licence once
+xcodebuild -runFirstLaunch                  # and install its components
+export ANDROID_HOME="$HOME/Library/Android/sdk"   # where Android Studio puts the SDK; adjust if yours differs
+claude                                      # Claude Code: log in once (/login); kmp-sdk uses the same login
+```
+
+`ANDROID_HOME` must be set in the shell that runs `kmp-sdk` (or `local.properties` with `sdk.dir` in the shared and
+Android projects). Then:
+
+```
+git clone https://github.com/TarasovVP/KMP_template_agents_sdk.git ~/kmp-agents-sdk
 cd ~/kmp-agents-sdk
 uv sync
-scripts/clone-projects.sh                  # add --bench-start to check out the benchmark start commits
+scripts/clone-projects.sh --bench-start     # the five projects, on branch bench/os-version at the benchmark start
 npm --prefix KMP_template_web install --ignore-scripts
+uv run kmp-mcp build-all --root . --propagate    # once: build shared and hand it to the consumers
 ```
 
-`clone-projects.sh` clones the five project repositories (`KMP_template_{shared,android,ios,desktop,web}`) inside this
-directory and skips the ones that exist. They are not tracked by this repository (see `.gitignore`). The Android SDK is
-found through `ANDROID_HOME` (or `local.properties` in the shared and Android projects).
-
-Before the first run, build the module and publish it to the consumers once. It is the `propagate` tool of the
-`kmp-mcp` server; the pipeline calls it itself only after the shared agent has changed something.
+- `clone-projects.sh` clones the five project repositories (`KMP_template_{shared,android,ios,desktop,web}`) inside this
+  directory and skips the ones that exist. They are not tracked by this repository (see `.gitignore`). Without
+  `--bench-start` the clones stay on their default branch. **A run commits onto the branch that is checked out in each
+  clone**, and refuses a detached HEAD. `--bench-start` creates `bench/os-version` at the start commit of the OS-version
+  benchmark (an existing branch is only checked out if it is already there, never reset).
+- The last command is the `propagate` plus a full `build_all` of the `kmp-mcp` server, printed as a table. It publishes
+  shared to `~/.m2`, builds the iOS XCFramework, and resolves the desktop dependencies **online**, which is the only
+  online Maven step: the agents' desktop builds run Maven offline, so without this command they fail on a fresh
+  machine. It leaves the iOS XCFramework files modified in the iOS clone, which the start check of `kmp-sdk run`
+  accepts. The pipeline itself runs `propagate` again after the shared agent changed something, after a shared retry,
+  and when the commit gate says shared was not propagated.
 
 ## Run
 
@@ -88,9 +107,13 @@ uv run kmp-sdk agent <role> "<task>"        # one agent (shared|android|ios|desk
 uv run kmp-sdk report runs/<timestamp>      # tokens, cost, time by phase, retries, denials of a finished run
 ```
 
-`run` needs clean clones (except the iOS propagation artifacts) and edits them. It prints one line per step to stderr,
-prints the plan and the outcome, and writes `runs/<timestamp>/run.json`. Ctrl+C ends the run without an outcome; the
-clones may then hold uncommitted agent edits. Exit codes: `0` committed or dry run, `1` stopped, `130` interrupted.
+`run` needs clean clones (except the iOS propagation artifacts), each on a branch, and edits them. It prints one line
+per step to stderr, prints the plan, the outcome and, after a stop that followed a commit, a `PARTIAL COMMIT` notice,
+and writes `runs/<timestamp>/run.json`. Only one run (or `kmp-sdk agent`) can hold `runs/.lock` at a time.
+Exit codes: `0` committed or dry run, `1` stopped, `3` another run holds the lock, `130` interrupted (Ctrl+C; the record
+then says `interrupted`). Stop reasons, the partial-commit case and recovery after a stop or an interrupt:
+[docs/pipeline.md](docs/pipeline.md). Limits of one agent run (timeout, budget) and how to change them:
+[docs/agents.md](docs/agents.md).
 
 Tests (no Xcode, Gradle, Maven, npm, network or cloned projects needed): `uv run pytest`.
 
@@ -133,17 +156,28 @@ pinned to `15fb2dcd200f26b573f112107e46793ce144579c`. Other versions were not tr
   can make a build run arbitrary commands with your rights. v3 does not make them read-only and does not list such
   changes separately (v2's orchestrator prompt did); review the diffs yourself.
 - **The planner's permissions are client-side.** Its server has the `orchestrator` role (the only one that sees all six
-  repositories), so `propagate`, `build_all` and `commit` are removed with `disallowed_tools`, not by the server. The
-  five agents' limits are enforced by their servers.
+  repositories), so `propagate`, `build_all` and `commit` are removed with `disallowed_tools`, not by the server. For
+  the five agents the server enforces which tools exist (an ios agent has no `build_android`); where they may edit is
+  enforced by the path guard hook in this process, and what they may read is not limited.
 - **One benchmark run per version**, on one task and one machine, after three excluded attempts (one interrupted, one
   stopped by the start check, one refused by the commit gate for a harness bug that is fixed). The planner was measured
-  as it is (Opus, no turn limit); no cheaper planner was tried. The retry path was exercised by tests and by the
+  as it is (Opus, no cap on its turns at that time; it has one now); no cheaper planner was tried. The retry path was exercised by tests and by the
   excluded attempts, not by the measured run.
 - **`--sequential` and `--parallel`:** the measured run used the default `--parallel`; `--sequential` was only tested
   with fakes.
 - **One commit message** for every repository.
+- **Environment failures go to an agent.** When `propagate` or a build fails for a reason outside the code (no network,
+  a missing SDK, a full disk), the failure text is still sent to an agent as something to fix, as in v2. The agent
+  typically reports `done` with nothing changed, which the pipeline returns as an empty diff, and the two returns of
+  that agent are spent on a problem it cannot solve before the run stops.
+- **Interrupted runs.** Ctrl+C stops the pipeline, but builds the `kmp-mcp` servers had started (Gradle, Xcode, Maven,
+  npm) and the Gradle and Kotlin daemons can keep running and keep writing into the clones; see
+  [docs/pipeline.md](docs/pipeline.md#after-an-interrupted-run).
+- **A partial commit is possible** (shared committed, a later repository refused); the outcome says which, and
+  recovery is by hand, see [docs/pipeline.md](docs/pipeline.md#partial-commit).
 - **Wall times are only valid while the machine stays awake.** A sleeping Mac stretched an earlier run to 33 minutes;
-  `kmp-sdk report` flags steps whose wall time is far above the work they counted. Use `caffeinate` for long runs.
+  the run record keeps a clock that stops during sleep next to the wall clock, and `kmp-sdk report` flags the
+  difference (for records of older runs it estimates). Use `caffeinate` for long runs.
 - **The commit gate has its own limits**, inherited from `kmp-mcp`: it looks at git and at shared's inputs, not at
   `~/.m2`, which the harnesses of this series share (`propagate` replaces `shared-android:1.0` and `shared-jvm:1.0`
   there). It fingerprints this repository too, so `.build/`, `logs/` and `runs/` must stay ignored; a preflight check

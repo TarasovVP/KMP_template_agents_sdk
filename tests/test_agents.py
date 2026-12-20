@@ -196,3 +196,18 @@ def test_budget_exhaustion_is_its_own_error():
                            session_id="s", errors=["budget"])
     with pytest.raises(agents.AgentBudgetExceeded):
         agents.report_from_result(result, "web")
+
+
+def test_the_server_command_is_next_to_the_running_python_not_a_fixed_venv_path(monkeypatch):
+    import importlib
+    import sys
+    from pathlib import Path
+    assert config.KMP_MCP == Path(sys.executable).parent / "kmp-mcp" and config.KMP_MCP.exists()
+    assert agents.mcp_server("web")["command"] == str(config.KMP_MCP)
+    monkeypatch.setattr(sys, "executable", "/elsewhere/env/bin/python")
+    try:
+        assert importlib.reload(config).KMP_MCP == Path("/elsewhere/env/bin/kmp-mcp")      # any venv location
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+    assert config.KMP_MCP.exists()
