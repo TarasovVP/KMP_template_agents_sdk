@@ -103,6 +103,16 @@ def is_propagation_artifact(role: str, path: str) -> bool:
         path.endswith("/.shared-rev") or "/shared.xcframework/" in path)
 
 
+# The two refusals of the commit gate that a propagate and a new build_all cure (kmp_mcp.core._check_gate): "commit
+# needs a green build_all() after the last propagate()" and "shared's sources changed since the last successful
+# propagate()". Any other text, even one that contains the word, is a real refusal and stops the run.
+PROPAGATE_REFUSALS = ("after the last propagate()", "since the last successful propagate()")
+
+
+def needs_propagate(refusal: str) -> bool:
+    return any(marker in refusal for marker in PROPAGATE_REFUSALS)
+
+
 def format_errors(project: dict) -> str:
     lines = [f"- {e.get('file')}:{e.get('line')}: {e.get('message')}" for e in project.get("errors") or []]
     if not lines and project.get("tail"):
@@ -120,6 +130,7 @@ class Pipeline:
         self.tasks: dict[str, str] = {}
         self.reports: dict[str, AgentReport] = {}
         self.commits: dict[str, str] = {}
+        self.also_failed: list[str] = []          # failures of parallel agents after the first (that one is the outcome)
         self.baselines: dict[str, dict] = {}      # per role: the clone as it was before the agent's first run
         self.verified: dict[str, set[str]] = {}   # per role: the files its agent really changed, report verified
         self.plan: Plan | None = None
@@ -213,6 +224,8 @@ class Pipeline:
             results = await asyncio.gather(*(self.work(*job) for job in jobs), return_exceptions=True)
             errors = [r for r in results if isinstance(r, BaseException)]
             if errors:
+                # the first one (in job order) decides the outcome; the others must not vanish from it
+                self.also_failed += [f"{type(e).__name__}: {e}" for e in errors[1:]]
                 raise errors[0]
         else:
             for job in jobs:
@@ -248,8 +261,11 @@ class Pipeline:
                 return
             failed = [p for p in result["projects"] if not p["ok"]]
             affected = [p["name"] for p in failed if p["name"] in config.AGENT_ROLES]
-            if not affected:
-                raise Stop("build_failed", f"failed projects: {[p['name'] for p in failed]}")
+            unknown = [p["name"] for p in failed if p["name"] not in config.AGENT_ROLES]
+            if unknown or not affected:     # a project no agent owns cannot be returned to anyone: stop, do not guess
+                raise Stop("build_failed", f"failed projects with no agent to return them to: {unknown or '[]'}; all "
+                           f"failed: {[p['name'] for p in failed]}\n"
+                           + "\n".join(f"{p['name']}:\n{format_errors(p)}" for p in failed))
             exhausted = [r for r in affected if self.returns[r] >= self.max_returns]
             if exhausted:
                 raise Stop("build_failed", "retry limit reached for " + ", ".join(exhausted) + "\n"
@@ -318,7 +334,7 @@ class Pipeline:
             await self.commit_all()
         except ToolRefused as refusal:
             # v2: "If commit nevertheless says propagate() is needed, run it, then build_all() again."
-            if self.commits or "propagate" not in str(refusal):
+            if self.commits or not needs_propagate(str(refusal)):
                 raise Stop("commit_refused", str(refusal)) from None
             await self.propagate()
             await self.green_build()
@@ -386,7 +402,9 @@ class Pipeline:
         except Exception as error:   # agent/report errors, MCP failures: the run ends, nothing is committed
             outcome = {"status": "stopped", "reason": "error", "detail": f"{type(error).__name__}: {error}"}
         outcome["returns"] = dict(self.returns)
-        outcome["commits"] = dict(self.commits)      # in every outcome: a stop after the first commit is a partial one
+        outcome["commits"] = dict(self.commits)
+        if self.also_failed:
+            outcome["also_failed"] = list(self.also_failed)      # in every outcome: a stop after the first commit is a partial one
         self.record.finish(outcome)
         return outcome
 

@@ -65,9 +65,12 @@ class FakeSession:
                  **({} if r not in failed else {"tail": "tail"})} for r in ROLES]}
         if tool == "commit":
             if not self.green:
-                raise ToolRefused("DENIED: commit needs a green build_all()")
+                raise ToolRefused("DENIED: commit needs a green build_all() after the last propagate(). Run build_all() and "
+                                  "commit only if every project is ok.")
             if not self.propagated:
-                raise ToolRefused("DENIED: shared's sources changed ... Run propagate(), then build_all().")
+                raise ToolRefused("DENIED: shared's sources changed since the last successful propagate() (or it never ran), "
+                                  "so the consumers may have been built against stale artifacts. Run propagate(), then "
+                                  "build_all().")
             self.dirty[kw["repo"]] = {}
             return {"ok": True, "repo": kw["repo"], "commit": f"c_{kw['repo']}", "files": kw["paths"]}
         raise AssertionError(tool)
@@ -807,3 +810,57 @@ def test_bench_start_leaves_a_dirty_clone_alone(tmp_path):
     done = _script(root, env)
     assert done.returncode == 1 and "uncommitted changes" in done.stderr
     assert git(dirty, "branch", "--show-current") == "main"
+
+
+def test_a_failed_project_no_agent_owns_stops_the_run_even_next_to_an_agents(env):
+    session, runner, _, pipe = env(make_plan(platforms=("android",)), builds=[{"android": []}])
+    orig = session.call
+
+    async def extra_project(tool, **kw):
+        result = await orig(tool, **kw)
+        if tool == "build_all":
+            result["ok"] = False
+            result["projects"].append({"name": "docs", "ok": False, "errors": [], "tail": "docs broke", "log_path": "l",
+                                       "duration_s": 1})
+        return result
+    session.call = extra_project
+    outcome = run(pipe)
+    assert outcome["status"] == "stopped" and outcome["reason"] == "build_failed"       # not a KeyError / "error"
+    assert "docs" in outcome["detail"] and "docs broke" in outcome["detail"]
+    assert [r for r, _ in runner.calls] == ["android"] and "commit" not in session.names()
+
+
+@pytest.mark.parametrize("text,cures", [
+    ("DENIED: commit needs a green build_all() after the last propagate(). Run build_all() and commit only if ok.", True),
+    ("DENIED: shared's sources changed since the last successful propagate() (or it never ran), so the consumers...", True),
+    ("DENIED: these repositories changed since the last green build_all(): harness. Run build_all() again.", False),
+    ("DENIED: 'scripts/propagate.sh' is under logs/, which is never committed.", False),
+    ("DENIED: I would propagate this", False)])
+def test_needs_propagate_is_exact(text, cures):
+    from kmp_sdk.orchestrator import needs_propagate
+    assert needs_propagate(text) is cures
+
+
+def test_a_refusal_that_only_mentions_propagate_does_not_start_a_new_build_cycle(env):
+    session, runner, _, pipe = env(make_plan(platforms=("web",)))
+    orig = session.call
+
+    async def refuses(tool, **kw):
+        if tool == "commit":
+            raise ToolRefused("DENIED: 'scripts/propagate.sh' is under logs/, which is never committed.")
+        return await orig(tool, **kw)
+    session.call = refuses
+    outcome = run(pipe)
+    assert outcome["reason"] == "commit_refused" and session.names().count("build_all") == 1
+    assert "propagate" not in session.names()
+
+
+def test_every_parallel_failure_is_in_the_outcome_not_only_the_first(env):
+    session, runner, _, pipe = env(make_plan(platforms=("android", "desktop", "web")),
+                                   behaviors={"desktop": {"always": "blocked"}, "web": {"always": "blocked"}})
+    outcome = run(pipe)
+    assert outcome["reason"] == "blocked" and "desktop" in outcome["detail"]       # job order decides
+    assert len(outcome["also_failed"]) == 1 and "web" in outcome["also_failed"][0]
+    assert sorted(r for r, _ in runner.calls) == ["android", "desktop", "web"]     # all three ran to the end
+    session, runner, _, pipe = env(make_plan(platforms=("android",)))
+    assert "also_failed" not in run(pipe)
