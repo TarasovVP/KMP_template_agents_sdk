@@ -1,4 +1,5 @@
 """Definitions of the shared and platform agents: options, per-role MCP server, path guard, running one agent."""
+import asyncio
 import json
 import os
 import re
@@ -34,6 +35,14 @@ STRUCTURED_OUTPUT_TOOL = "StructuredOutput"
 
 class AgentRunError(RuntimeError):
     """The run itself failed (CLI error, budget, turn limit, no report)."""
+
+
+class AgentTimeout(AgentRunError):
+    """The agent did not finish within its wall-clock limit; its run was cancelled."""
+
+
+class AgentBudgetExceeded(AgentRunError):
+    """The agent reached its cost cap (max_budget_usd) before it reported."""
 
 
 def system_prompt(role: str) -> str:
@@ -128,6 +137,7 @@ def build_planner_options(root: Path = config.ROOT, stderr=None) -> ClaudeAgentO
         system_prompt=system_prompt("planner"),
         model=config.MODELS["planner"],
         max_turns=config.MAX_TURNS["planner"],
+        max_budget_usd=config.budget_usd("planner"),
         cwd=str(root),
         tools=["Read"],
         allowed_tools=["Read", *common, STRUCTURED_OUTPUT_TOOL],
@@ -152,6 +162,7 @@ def build_options(role: str, root: Path = config.ROOT, stderr=None) -> ClaudeAge
         system_prompt=system_prompt(role),            # replaces the Claude Code default prompt
         model=config.MODELS[role],
         max_turns=config.MAX_TURNS[role],
+        max_budget_usd=config.budget_usd(role),
         cwd=str(root / config.CLONE_DIRS[role]),
         # Built-in tools: ONLY these exist for the model (--tools). MCP tools are listed in allowed_tools.
         tools=list(FILE_TOOLS),
@@ -216,15 +227,22 @@ def report_from_result(result: ResultMessage, role: str = "agent"):
     """AgentReport for a role agent, Plan for the planner. Anything else is an error."""
     if result.is_error or result.subtype != "success":
         detail = "; ".join(result.errors or []) or result.result or ""
+        if result.subtype == "error_max_budget_usd":
+            raise AgentBudgetExceeded(f"run stopped at its cost cap: {detail}".strip())
         raise AgentRunError(f"run failed: subtype={result.subtype} stop_reason={result.stop_reason} {detail}".strip())
     if result.structured_output is None:
         raise ReportError("the run ended without a structured report")
     return (Plan if role == "planner" else AgentReport).from_data(result.structured_output)
 
 
-async def run_agent(role: str, task: str, root: Path = config.ROOT, logs_dir: Path | None = None):
-    """Run one agent (or the planner). Returns (AgentReport or Plan, RunData). Raises AgentRunError or ReportError; never a silent success."""
+async def run_agent(role: str, task: str, root: Path = config.ROOT, logs_dir: Path | None = None,
+                    timeout_s: float | None = None):
+    """Run one agent (or the planner). Returns (AgentReport or Plan, RunData).
+
+    Raises AgentTimeout after timeout_s seconds (default: config.timeout_s(role)), AgentBudgetExceeded at the cost
+    cap, AgentRunError or ReportError otherwise; never a silent success."""
     options = build_options(role, root)
+    limit = timeout_s if timeout_s is not None else config.timeout_s(role)
     log_path = new_log_path(role, logs_dir or root / "logs")
     result = None
     started = time.time()
@@ -234,11 +252,22 @@ async def run_agent(role: str, task: str, root: Path = config.ROOT, logs_dir: Pa
             log.flush()
 
         write({"_type": "RunStart", "role": role, "task": task, "model": options.model, "cwd": options.cwd,
-               "tools": options.tools, "allowed_tools": options.allowed_tools, "mcp_servers": options.mcp_servers})
-        async for message in query(prompt=task, options=options):
-            write(_plain(message))
-            if isinstance(message, ResultMessage):
-                result = message
+               "tools": options.tools, "allowed_tools": options.allowed_tools, "mcp_servers": options.mcp_servers,
+               "timeout_s": limit, "max_budget_usd": options.max_budget_usd})
+
+        async def consume():
+            nonlocal result
+            async for message in query(prompt=task, options=options):
+                write(_plain(message))
+                if isinstance(message, ResultMessage):
+                    result = message
+
+        try:
+            await asyncio.wait_for(consume(), timeout=limit)
+        except asyncio.TimeoutError:
+            write({"_type": "RunEnd", "wall_s": round(time.time() - started, 2), "timeout": True})
+            raise AgentTimeout(f"{role} did not finish within {limit:.0f} s; its run was cancelled "
+                               f"(log: {log_path})") from None
         write({"_type": "RunEnd", "wall_s": round(time.time() - started, 2)})
     if result is None:
         raise AgentRunError(f"no ResultMessage received; see {log_path}")

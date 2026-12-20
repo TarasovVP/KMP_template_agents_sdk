@@ -7,6 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import config
+from .agents import AgentBudgetExceeded, AgentTimeout
 from .mcp_client import ToolRefused
 from .plan import PLATFORMS, Plan
 from .reports import AgentReport
@@ -356,6 +357,10 @@ class Pipeline:
                 outcome = {"status": "committed", "commits": self.commits}
         except Stop as stop:
             outcome = {"status": "stopped", "reason": stop.reason, "detail": stop.detail}
+        except AgentTimeout as error:
+            outcome = {"status": "stopped", "reason": "agent_timeout", "detail": str(error)}
+        except AgentBudgetExceeded as error:
+            outcome = {"status": "stopped", "reason": "agent_budget", "detail": str(error)}
         except Exception as error:   # agent/report errors, MCP failures: the run ends, nothing is committed
             outcome = {"status": "stopped", "reason": "error", "detail": f"{type(error).__name__}: {error}"}
         outcome["returns"] = dict(self.returns)

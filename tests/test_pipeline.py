@@ -589,3 +589,19 @@ def test_a_later_propagate_does_not_make_ios_artifacts_the_agents_changes(env):
 def test_prompts_ask_for_every_file_since_the_task_started():
     for role in config.AGENT_ROLES:
         assert "since the task started" in agents.system_prompt(role), role
+
+
+@pytest.mark.parametrize("error,reason", [(agents.AgentTimeout("web did not finish within 5 s"), "agent_timeout"),
+                                          (agents.AgentBudgetExceeded("cap"), "agent_budget")])
+def test_agent_timeout_and_budget_stop_the_run_with_their_own_reason(env, error, reason):
+    session, runner, record, pipe = env(make_plan(platforms=("web",)))
+
+    async def hangs(role, task):
+        if role == "planner":
+            return make_plan(platforms=("web",)), run_data()
+        raise error
+    pipe.run_agent = hangs
+    outcome = run(pipe)
+    assert outcome["status"] == "stopped" and outcome["reason"] == reason and str(error) in outcome["detail"]
+    assert "commit" not in session.names() and "build_all" not in session.names()
+    assert record.data["outcome"]["reason"] == reason

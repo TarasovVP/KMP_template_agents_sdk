@@ -152,3 +152,47 @@ def test_every_write_tool_is_guarded_and_forbidden_or_absent(role):
     assert options.hooks["PreToolUse"][0].on_failure == "block"
     for tool in ("MultiEdit", "NotebookEdit"):
         assert tool in options.disallowed_tools and tool not in options.tools and tool not in options.allowed_tools
+
+
+def test_planner_has_a_turn_limit_and_every_run_a_budget_cap():
+    assert config.MAX_TURNS["planner"] is not None
+    for role in ("planner", *config.AGENT_ROLES):
+        assert agents.build_options(role).max_budget_usd == config.DEFAULT_BUDGET_USD
+
+
+def test_limits_can_be_overridden_and_bad_values_are_refused(monkeypatch):
+    assert config.timeout_s("planner") == 900 and config.timeout_s("web") == 3600
+    monkeypatch.setenv("KMP_SDK_PLANNER_TIMEOUT_S", "30")
+    monkeypatch.setenv("KMP_SDK_AGENT_TIMEOUT_S", "120.5")
+    monkeypatch.setenv("KMP_SDK_MAX_BUDGET_USD", "1.25")
+    assert config.timeout_s("planner") == 30 and config.timeout_s("ios") == 120.5
+    assert agents.build_options("web").max_budget_usd == 1.25
+    for bad in ("abc", "0", "-3"):
+        monkeypatch.setenv("KMP_SDK_AGENT_TIMEOUT_S", bad)
+        with pytest.raises(ValueError):
+            config.timeout_s("web")
+
+
+def test_a_hung_agent_run_is_cancelled_and_logged(monkeypatch, tmp_path):
+    cancelled = []
+
+    async def hangs(prompt, options):
+        try:
+            await asyncio.sleep(60)
+            yield None
+        finally:
+            cancelled.append(True)
+    monkeypatch.setattr(agents, "query", hangs)
+    with pytest.raises(agents.AgentTimeout, match="did not finish within"):
+        asyncio.run(agents.run_agent("web", "task", tmp_path, tmp_path / "logs", timeout_s=0.1))
+    assert cancelled == [True]                      # the generator (and so the CLI process) was closed
+    log = (next((tmp_path / "logs").glob("*-web.jsonl"))).read_text()
+    assert '"timeout": true' in log and '"max_budget_usd"' in log
+
+
+def test_budget_exhaustion_is_its_own_error():
+    from claude_agent_sdk import ResultMessage
+    result = ResultMessage(subtype="error_max_budget_usd", duration_ms=1, duration_api_ms=1, is_error=True, num_turns=3,
+                           session_id="s", errors=["budget"])
+    with pytest.raises(agents.AgentBudgetExceeded):
+        agents.report_from_result(result, "web")

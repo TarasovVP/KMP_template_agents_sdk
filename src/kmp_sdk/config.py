@@ -32,7 +32,37 @@ MODELS = {
 }
 
 # maxTurns of the v2 agents (40); the v2 orchestrator had none.
-MAX_TURNS = {"planner": None, "shared": 40, "android": 40, "ios": 40, "desktop": 40, "web": 40}
+# The planner had none in v2 (the orchestrator did everything); a planning run took 21 turns in the benchmark.
+MAX_TURNS = {"planner": 60, "shared": 40, "android": 40, "ios": 40, "desktop": 40, "web": 40}
+
+# Wall-clock limit and cost cap of ONE agent run (not of the whole pipeline). Generous: the benchmark's longest agent
+# run took 143 s and cost $0.33, but an agent may wait for a build (a cold build takes many minutes). Override with
+# KMP_SDK_PLANNER_TIMEOUT_S, KMP_SDK_AGENT_TIMEOUT_S and KMP_SDK_MAX_BUDGET_USD (read at each run).
+DEFAULT_TIMEOUT_S = {"planner": 900.0, "agent": 3600.0}
+DEFAULT_BUDGET_USD = 5.0
+
+
+def _env_number(name: str, default: float) -> float:
+    text = os.environ.get(name, "").strip()
+    if not text:
+        return default
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError(f"{name}={text!r} is not a number") from None
+    if value <= 0:
+        raise ValueError(f"{name} must be positive, got {text}")
+    return value
+
+
+def timeout_s(role: str) -> float:
+    if role == "planner":
+        return _env_number("KMP_SDK_PLANNER_TIMEOUT_S", DEFAULT_TIMEOUT_S["planner"])
+    return _env_number("KMP_SDK_AGENT_TIMEOUT_S", DEFAULT_TIMEOUT_S["agent"])
+
+
+def budget_usd(role: str) -> float:
+    return _env_number("KMP_SDK_MAX_BUDGET_USD", DEFAULT_BUDGET_USD)
 
 PROMPT_FILES = {
     "planner": "orchestrator-planner.md",
