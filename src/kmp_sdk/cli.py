@@ -20,6 +20,12 @@ def cmd_agent(args) -> int:
     return 0 if report.status == "done" else 1
 
 
+def partial_commit_notice(commits: dict) -> str:
+    done = ", ".join(f"{repo} {commit}" for repo, commit in commits.items())
+    return (f"PARTIAL COMMIT: the run stopped after committing {done}. Those repositories are committed; the others "
+            "still hold their edits uncommitted. See docs/pipeline.md (partial commit) before the next run.")
+
+
 def cmd_run(args) -> int:
     from .orchestrator import execute
     def progress(line: str) -> None:
@@ -35,6 +41,8 @@ def cmd_run(args) -> int:
     if pipeline.plan is not None:
         print("PLAN:\n" + json.dumps(pipeline.plan.to_dict(), indent=2, ensure_ascii=False))
     print("OUTCOME: " + json.dumps(outcome, indent=2, ensure_ascii=False))
+    if outcome["status"] == "stopped" and outcome.get("commits"):
+        print(partial_commit_notice(outcome["commits"]), file=sys.stderr)
     print(f"run record: {record.path}")
     return 0 if outcome["status"] in ("committed", "dry_run") else 1
 

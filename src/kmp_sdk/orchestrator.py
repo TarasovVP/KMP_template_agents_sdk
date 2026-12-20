@@ -352,6 +352,7 @@ class Pipeline:
         except Exception as error:   # agent/report errors, MCP failures: the run ends, nothing is committed
             outcome = {"status": "stopped", "reason": "error", "detail": f"{type(error).__name__}: {error}"}
         outcome["returns"] = dict(self.returns)
+        outcome["commits"] = dict(self.commits)      # in every outcome: a stop after the first commit is a partial one
         self.record.finish(outcome)
         return outcome
 

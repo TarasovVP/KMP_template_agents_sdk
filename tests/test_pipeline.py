@@ -495,3 +495,44 @@ def test_unexpected_changes_stop_before_any_commit(env, repo, stray):
     outcome = run(pipe)
     assert outcome["status"] == "stopped" and outcome["reason"] == "unexpected_changes"
     assert stray in outcome["detail"] and "commit" not in session.names() and pipe.commits == {}
+
+
+def test_every_outcome_has_commits_and_a_partial_commit_is_visible(env):
+    session, runner, record, pipe = env(make_plan(shared="x", platforms=("ios", "web")))
+    orig = session.call
+
+    async def refuses_ios(tool, **kw):
+        if tool == "commit" and kw["repo"] == "ios":
+            raise ToolRefused("DENIED: ios changed since the last green build_all(). Run build_all() again.")
+        return await orig(tool, **kw)
+    session.call = refuses_ios
+    lines = []
+    record.progress = lines.append
+    outcome = run(pipe)
+    assert outcome["reason"] == "commit_refused" and outcome["commits"] == {"shared": "c_shared"}
+    assert record.data["outcome"]["commits"] == {"shared": "c_shared"}
+    assert "PARTIAL: already committed" in lines[-1] and "c_shared" in lines[-1]
+    # no commit yet, and no run at all: the key is there and empty
+    session, runner, _, pipe = env(make_plan(platforms=("web",)), dirty={"web": {"x.js": "M"}})
+    assert run(pipe)["commits"] == {}
+    session, runner, _, pipe = env(make_plan(platforms=("web",)))
+    assert run(pipe, dry=True)["commits"] == {}
+
+
+def test_cli_prints_the_partial_commit(monkeypatch, capsys):
+    from kmp_sdk import cli, orchestrator
+
+    class Record:
+        path = "runs/x"
+
+    class Pipe:
+        plan = None
+
+    async def stopped(*a, **k):
+        return Record(), Pipe(), {"status": "stopped", "reason": "commit_refused", "detail": "d", "returns": {},
+                                  "commits": {"shared": "abc1234"}}
+    monkeypatch.setattr(orchestrator, "execute", stopped)
+    assert cli.main(["run", "task"]) == 1
+    captured = capsys.readouterr()
+    assert '"commits"' in captured.out and "abc1234" in captured.out
+    assert "PARTIAL COMMIT" in captured.err and "shared abc1234" in captured.err

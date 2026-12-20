@@ -103,4 +103,7 @@ class RunRecord:
         self.data["ended"] = now()
         self.save()
         detail = f" ({outcome['reason']}: {str(outcome.get('detail', ''))[:300]})" if outcome.get("reason") else ""
+        committed = outcome.get("commits")
+        if committed and outcome.get("status") != "committed":
+            detail += f" PARTIAL: already committed {committed}"
         self.log(f"OUTCOME: {outcome.get('status')}{detail}")
