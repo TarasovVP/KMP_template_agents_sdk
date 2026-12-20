@@ -34,6 +34,7 @@ class FakeSession:
         self.dirty = {r: {} for r in ROLES} | (dirty or {})
         self.builds, self.propagates = list(builds), list(propagates)
         self.green, self.propagated = False, False
+        self.branches = {}          # repo -> the text after "## " of git status --branch; default "main"
 
     def names(self):
         return [c[0] for c in self.calls if c[0] not in ("git_status", "git_diff", "contract")]
@@ -41,7 +42,8 @@ class FakeSession:
     async def call(self, tool, **kw):
         self.calls.append((tool, kw))
         if tool == "git_status":
-            return "## main\n" + "".join(f" M {p}\n" for p in self.dirty[kw["repo"]])
+            branch = self.branches.get(kw["repo"], "main")
+            return f"## {branch}\n" + "".join(f" M {p}\n" for p in self.dirty[kw["repo"]])
         if tool == "git_diff":
             return "diff"
         if tool == "contract":
@@ -716,3 +718,92 @@ def test_a_progress_text_that_cannot_be_built_does_not_end_the_run(tmp_path):
             step["result"] = {"refused": 5}
             raise ValueError("the real error")
     assert record.data["steps"][1]["error"].endswith("the real error")
+
+
+@pytest.mark.parametrize("line,branch", [
+    ("## main", "main"), ("## bench/os-version", "bench/os-version"),
+    ("## main...origin/main", "main"), ("## main...origin/main [ahead 2, behind 1]", "main"),
+    ("## HEAD (no branch)", None), ("## No commits yet on main", "main"), ("## Initial commit on dev", "dev"),
+    ("", None), ("garbage", None)])
+def test_parse_branch(line, branch):
+    from kmp_sdk.orchestrator import parse_branch
+    assert parse_branch(line + "\n M a.txt\n") == branch
+
+
+def test_detached_head_stops_before_planning_and_names_the_clones(env):
+    session, runner, record, pipe = env(make_plan(platforms=("web",)))
+    session.branches = {"ios": "HEAD (no branch)", "web": "HEAD (no branch)"}
+    outcome = run(pipe)
+    assert outcome["reason"] == "detached_head" and "ios, web" in outcome["detail"]
+    assert "ios=DETACHED" in outcome["detail"] and "android=main" in outcome["detail"]
+    assert runner.calls == [] and "commit" not in session.names()
+
+
+def test_preflight_records_and_prints_each_branch(env):
+    session, runner, record, pipe = env(make_plan(platforms=("web",)))
+    session.branches = {r: "bench/os-version" for r in ROLES}
+    lines = []
+    record.progress = lines.append
+    run(pipe)
+    pre = [s for s in record.data["steps"] if s["name"] == "preflight"][0]
+    assert pre["result"]["branches"] == {r: "bench/os-version" for r in ROLES}
+    assert any("branches: shared=bench/os-version" in line and "web=bench/os-version" in line for line in lines)
+    session, runner, record, pipe = env(make_plan(platforms=("web",)))
+    run(pipe, dry=True)
+    assert not [s for s in record.data["steps"] if s["name"] == "preflight"]       # a dry run reads nothing
+
+
+# ---- scripts/clone-projects.sh --bench-start ----
+
+def _bench_roots(tmp_path):
+    import shutil
+    import subprocess
+    root = tmp_path / "root"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(config.ROOT / "scripts" / "clone-projects.sh", root / "scripts")
+    env = {"KMP_SDK_BENCH_COMMIT_" + n.upper(): "" for n in ROLES}
+    git = lambda d, *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout.strip()
+    for name in ROLES:
+        d = root / f"KMP_template_{name}"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(d)], check=True)
+        git(d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start")
+        env["KMP_SDK_BENCH_COMMIT_" + name.upper()] = git(d, "rev-parse", "HEAD")
+        git(d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "later")
+    return root, env, git
+
+
+def _script(root, env):
+    import os
+    import subprocess
+    return subprocess.run(["bash", str(root / "scripts/clone-projects.sh"), "--bench-start"], capture_output=True,
+                          text=True, env={**os.environ, **env})
+
+
+def test_bench_start_puts_each_clone_on_a_branch_at_the_start_commit(tmp_path):
+    root, env, git = _bench_roots(tmp_path)
+    done = _script(root, env)
+    assert done.returncode == 0, done.stderr
+    for name in ROLES:
+        d = root / f"KMP_template_{name}"
+        assert git(d, "branch", "--show-current") == "bench/os-version"           # not detached
+        assert git(d, "rev-parse", "HEAD") == env["KMP_SDK_BENCH_COMMIT_" + name.upper()]
+    assert _script(root, env).returncode == 0                                   # a second run changes nothing
+
+
+def test_bench_start_never_resets_an_existing_branch(tmp_path):
+    import subprocess
+    root, env, git = _bench_roots(tmp_path)
+    d = root / "KMP_template_web"
+    git(d, "branch", "bench/os-version", "HEAD")                    # at "later", not at the start commit
+    done = _script(root, env)
+    assert done.returncode == 1 and "not at the start commit" in done.stderr
+    assert git(d, "rev-parse", "bench/os-version") == git(d, "rev-parse", "HEAD")      # untouched
+
+
+def test_bench_start_leaves_a_dirty_clone_alone(tmp_path):
+    root, env, git = _bench_roots(tmp_path)
+    dirty = root / "KMP_template_ios"
+    (dirty / "x.txt").write_text("x")
+    done = _script(root, env)
+    assert done.returncode == 1 and "uncommitted changes" in done.stderr
+    assert git(dirty, "branch", "--show-current") == "main"

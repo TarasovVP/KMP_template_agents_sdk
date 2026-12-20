@@ -44,6 +44,20 @@ def parse_status(text: str) -> dict[str, str]:
     return changes
 
 
+def parse_branch(text: str) -> str | None:
+    """The branch from the first line of `git status --short --branch`; None for a detached HEAD."""
+    first = str(text).splitlines()[0] if str(text).strip() else ""
+    if not first.startswith("## "):
+        return None
+    head = first[3:]
+    if head.startswith("HEAD (no branch)"):
+        return None
+    for prefix in ("No commits yet on ", "Initial commit on "):
+        if head.startswith(prefix):
+            return head[len(prefix):]
+    return head.split("...")[0].strip() or None
+
+
 def normalize_reported(path: str, clone: Path, repo_dir: str, changed: set[str] | frozenset = frozenset()) -> str:
     """A reported path as the path git_status uses (relative to the repository root).
 
@@ -327,15 +341,23 @@ class Pipeline:
         try:
             if not dry_run:
                 with self.record.step("preflight") as step:
-                    dirty = {role: await self._status(role) for role in config.AGENT_ROLES}
+                    raw = {role: await self.session.call("git_status", repo=role) for role in config.AGENT_ROLES}
+                    branches = {role: parse_branch(text) for role, text in raw.items()}
+                    dirty = {role: parse_status(text) for role, text in raw.items()}
                     artifacts = {role: sorted(p for p in paths if is_propagation_artifact(role, p))
                                  for role, paths in dirty.items()}
                     dirty = {role: sorted(p for p in paths if not is_propagation_artifact(role, p))
                              for role, paths in dirty.items()}
                     dirty = {role: paths for role, paths in dirty.items() if paths}
                     ignored = self.check_ignored(self.root)
-                    step["result"] = {"dirty": dirty, "propagation_artifacts": {r: p for r, p in artifacts.items() if p},
+                    step["result"] = {"branches": branches, "dirty": dirty, "propagation_artifacts": {r: p for r, p in artifacts.items() if p},
                                       "ignored_outputs_problems": ignored}
+                detached = sorted(role for role, branch in branches.items() if branch is None)
+                if detached:
+                    raise Stop("detached_head", f"the clones of {', '.join(detached)} are on a detached HEAD: a "
+                               "commit there belongs to no branch and is easy to lose. Check out a branch in each "
+                               "(scripts/clone-projects.sh --bench-start creates bench/os-version). Branches: "
+                               + ", ".join(f"{r}={b or 'DETACHED'}" for r, b in branches.items()))
                 if ignored:
                     raise Stop("harness_not_ignored", "build outputs would change the harness repository and make "
                                "the commit gate refuse: " + "; ".join(ignored))

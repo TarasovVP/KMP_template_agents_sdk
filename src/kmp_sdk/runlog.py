@@ -46,7 +46,8 @@ def describe_end(step: dict) -> str:
         return f"{'committed ' + str(result.get('commit')) if result.get('ok') else 'failed'} ({took})"
     if name == "preflight":
         dirty = result.get("dirty")
-        return "clean" if not dirty else f"DIRTY: {sorted(dirty)}"
+        branches = ", ".join(f"{r}={b or 'DETACHED'}" for r, b in (result.get("branches") or {}).items())
+        return ("clean" if not dirty else f"DIRTY: {sorted(dirty)}") + (f"; branches: {branches}" if branches else "")
     return f"done in {took}"
 
 
