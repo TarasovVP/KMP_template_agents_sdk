@@ -33,6 +33,11 @@ def parse_status(text: str) -> dict[str, str]:
     """git status --short --branch output -> {path: 'XY'} (renames give both paths)."""
     changes = {}
     for line in str(text).splitlines():
+        if line.startswith("[truncated:"):
+            # the server cuts git output at 40 000 characters: the rest of the files is unknown, so nothing built on
+            # this list (what changed, what to commit) could be trusted
+            raise Stop("status_truncated", "git status is longer than the server returns, so the list of changed "
+                       "files is incomplete: " + line)
         if line.startswith("##") or len(line) < 4:
             continue
         code, path = line[:2], line[3:]
@@ -141,7 +146,14 @@ class Pipeline:
         return self.root / config.CLONE_DIRS[role]
 
     async def _status(self, role: str) -> dict[str, str]:
-        return parse_status(await self.session.call("git_status", repo=role))
+        return self._parse(role, await self.session.call("git_status", repo=role))
+
+    @staticmethod
+    def _parse(role: str, text: str) -> dict[str, str]:
+        try:
+            return parse_status(text)
+        except Stop as stop:
+            raise Stop(stop.reason, f"{role}: {stop.detail}") from None
 
     async def _snapshot(self, role: str) -> dict[str, tuple]:
         """{path: (status code, content hash)} of everything changed in the clone, from git_status and the files."""
@@ -359,7 +371,7 @@ class Pipeline:
                 with self.record.step("preflight") as step:
                     raw = {role: await self.session.call("git_status", repo=role) for role in config.AGENT_ROLES}
                     branches = {role: parse_branch(text) for role, text in raw.items()}
-                    dirty = {role: parse_status(text) for role, text in raw.items()}
+                    dirty = {role: self._parse(role, text) for role, text in raw.items()}
                     artifacts = {role: sorted(p for p in paths if is_propagation_artifact(role, p))
                                  for role, paths in dirty.items()}
                     dirty = {role: sorted(p for p in paths if not is_propagation_artifact(role, p))
