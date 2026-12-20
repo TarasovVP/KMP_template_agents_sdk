@@ -1,0 +1,22 @@
+
+> kmp_template_web@1.0.0 build
+> vite build
+
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+vite v6.4.4 building for production...
+transforming...
+✓ 2 modules transformed.
+✗ Build failed in 30ms
+error during build:
+[vite]: Rollup failed to resolve import "KMP_template_shared-shared" from "/Users/dev/harness/KMP_template_web/app.js".
+This is most likely unintended because it can break your application at runtime.
+If you do want to externalize this module explicitly add it to
+`build.rollupOptions.external`
+    at viteLog (file:///Users/dev/harness/KMP_template_web/node_modules/vite/dist/node/chunks/dep-3O3b9SCF.js:46692:15)
+    at onRollupLog (file:///Users/dev/harness/KMP_template_web/node_modules/vite/dist/node/chunks/dep-3O3b9SCF.js:46742:5)
+    at onLog (file:///Users/dev/harness/KMP_template_web/node_modules/vite/dist/node/chunks/dep-3O3b9SCF.js:46390:7)
+    at file:///Users/dev/harness/KMP_template_web/node_modules/rollup/dist/es/shared/node-entry.js:21917:32
+    at Object.logger [as onLog] (file:///Users/dev/harness/KMP_template_web/node_modules/rollup/dist/es/shared/node-entry.js:23911:9)
+    at ModuleLoader.handleInvalidResolvedId (file:///Users/dev/harness/KMP_template_web/node_modules/rollup/dist/es/shared/node-entry.js:22656:26)
+    at file:///Users/dev/harness/KMP_template_web/node_modules/rollup/dist/es/shared/node-entry.js:22614:26
+    at async Promise.all (index 0)

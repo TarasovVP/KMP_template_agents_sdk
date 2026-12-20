@@ -1,0 +1,9 @@
+> Task :shared:compileKotlinJvm FAILED
+e: file:///Users/dev/harness/KMP_template_shared/shared/src/commonMain/kotlin/SystemInfo.kt:12:16 Unresolved reference 'foo'.
+w: file:///Users/dev/harness/KMP_template_shared/shared/src/commonMain/kotlin/SystemInfo.kt:3:1 Unused import.
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':shared:compileKotlinJvm'.
+> Compilation error. See log for more details

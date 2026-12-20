@@ -1,0 +1,3 @@
+/Users/dev/harness/KMP_template_ios/KMP_template_ios/ContentView.swift:11:26: error: value of type 'SystemInfo' has no member 'getFoo'
+        Text(SystemInfo().getFoo())
+** BUILD FAILED **

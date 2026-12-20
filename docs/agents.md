@@ -13,7 +13,7 @@ Five agents edit code: shared, android, ios, desktop, web. A planner reads and p
 | web | haiku | 40 | `KMP_template_web` | `build_web`, `npm_install_web`, `smoke_web` |
 
 The common tools are `search`, `list_files`, `git_status`, `git_diff`, `contract` and `exported_api`. Models and turn
-limits are those of v2's agent files ([config.py](../src/kmp_sdk/config.py)). The tool lists come from `kmp_mcp.policy`,
+limits are those of v2's agent files ([config.py](../src/kmp_sdk/config.py)). The tool lists come from `kmp_mcp.policy` ([src/kmp_mcp](../src/kmp_mcp), the server of this repository),
 the single source of truth, so they cannot drift from the server.
 
 ## Tools
@@ -82,5 +82,5 @@ A run that ends this way has no run data, so its tokens and cost are missing fro
 
 ## The server command
 
-Each agent's MCP server is started as `<directory of the running Python>/kmp-mcp serve --role <role> --root <root>`, so
-the environment `kmp-sdk` runs in decides which `kmp-mcp` is used.
+Each agent's MCP server is started as `<directory of the running Python>/kmp-mcp serve --role <role> --root <root>`: the
+`kmp-mcp` script of this repository's own package (`src/kmp_mcp`), installed next to `kmp-sdk`.

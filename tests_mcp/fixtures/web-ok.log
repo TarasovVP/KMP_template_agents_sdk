@@ -1,0 +1,26 @@
+
+> kmp_template_web@1.0.0 build
+> vite build
+
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+vite v6.4.4 building for production...
+transforming...
+✓ 8 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.56 kB │ gzip:  0.31 kB
+dist/assets/index-DRZYEHcw.css    0.30 kB │ gzip:  0.22 kB
+dist/assets/index-BJyhm4va.js   330.64 kB │ gzip: 82.54 kB
+✓ built in 688ms
+getInfo() = Hello from KMP module!
+Platform: JS web-smoke
+Date: 28-11-2026
+getDeviceModel() = Browser
+getOsVersion() = Browser (unknown OS)
+SMOKE OK (web/browser)
+getInfo() = Hello from KMP module!
+Platform: JS Node
+Date: 28-11-2026
+getDeviceModel() = Node
+getOsVersion() = darwin (Node v18.20.8)
+SMOKE OK (web/node)

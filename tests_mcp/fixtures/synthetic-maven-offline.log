@@ -1,0 +1,2 @@
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal on project KMP_template_desktop: Could not resolve dependencies for project org.example:KMP_template_desktop:jar:1.0-SNAPSHOT: Cannot access central (https://repo.maven.apache.org/maven2) in offline mode and the artifact com.example:lib:jar:2.0 has not been downloaded from it before. -> [Help 1]

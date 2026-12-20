@@ -331,20 +331,12 @@ wheels = [
 ]
 
 [[package]]
-name = "kmp-mcp"
-version = "0.1.0"
-source = { git = "https://github.com/TarasovVP/KMP_template_agents_mcp.git?rev=15fb2dcd200f26b573f112107e46793ce144579c#15fb2dcd200f26b573f112107e46793ce144579c" }
-dependencies = [
-    { name = "mcp" },
-]
-
-[[package]]
 name = "kmp-sdk"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "claude-agent-sdk" },
-    { name = "kmp-mcp" },
+    { name = "mcp" },
 ]
 
 [package.dev-dependencies]
@@ -355,7 +347,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "claude-agent-sdk" },
-    { name = "kmp-mcp", git = "https://github.com/TarasovVP/KMP_template_agents_mcp.git?rev=15fb2dcd200f26b573f112107e46793ce144579c" },
+    { name = "mcp", specifier = ">=2.3,<3" },
 ]
 
 [package.metadata.requires-dev]

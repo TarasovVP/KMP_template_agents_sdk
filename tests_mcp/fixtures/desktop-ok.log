@@ -1,0 +1,28 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] ------------------< org.example:KMP_template_desktop >------------------
+[INFO] Building KMP_template_desktop 1.0-SNAPSHOT
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[WARNING] 6 problems were encountered while building the effective model for org.openjfx:javafx-controls:jar:mac-aarch64:21.0.2 during dependency collection step for project (use -X to see details)
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ KMP_template_desktop ---
+[WARNING] Using platform encoding (UTF-8 actually) to copy filtered resources, i.e. build is platform dependent!
+[INFO] skip non existing resourceDirectory /Users/dev/harness/KMP_template_desktop/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ KMP_template_desktop ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  0.388 s
+[INFO] Finished at: 2026-11-28T15:39:50+02:00
+[INFO] ------------------------------------------------------------------------
+-> System.out.println("info=" + new com.tarasovvp.kmptemplate.SystemInfo().getInfo())info=Hello from KMP module!
+Platform: JVM 17.0.8
+Date: 28-11-2026
+-> System.out.println("deviceModel=" + new com.tarasovvp.kmptemplate.SystemInfo().getDeviceModel())deviceModel=Desktop (Mac OS X aarch64)
+-> 
+-> System.out.println("osVersion=" + new com.tarasovvp.kmptemplate.SystemInfo().getOsVersion())osVersion=Mac OS X 26.0.1
+-> 
+SMOKE OK (desktop)

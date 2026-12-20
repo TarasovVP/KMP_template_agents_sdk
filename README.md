@@ -26,8 +26,8 @@ This is v3 of a series:
 | Settings | the project's `.claude/` | none: `setting_sources=[]`, `strict_mcp_config`, no CLAUDE.md, no slash commands |
 | Run record | the Claude Code transcript | `runs/<timestamp>/run.json`, then `kmp-sdk report` |
 
-The build, smoke and commit tools are the ones of v2 ([kmp_mcp](https://github.com/TarasovVP/KMP_template_agents_mcp),
-pinned to commit `15fb2dc`). The agents' instructions in [prompts/](prompts/) come from v2's agent files; each file
+The MCP server (the build, smoke and commit tools) is part of this repository, in [src/kmp_mcp](src/kmp_mcp); it comes
+unchanged from the MCP version of the series. The agents' instructions in [prompts/](prompts/) come from v2's agent files; each file
 starts with a comment saying what was taken and what was removed.
 
 ## How it fits together
@@ -59,7 +59,7 @@ Details and every stop reason: [docs/pipeline.md](docs/pipeline.md).
 
 macOS (the iOS part needs Xcode), Xcode, JDK 17, Maven, Node 18+, the Android SDK, Python 3.12+ with
 [uv](https://docs.astral.sh/uv/), and a Claude login (see [Limitations](#limitations)). These are the requirements of
-the `kmp-mcp` build tools, which v3 reuses. The first build downloads Gradle, Maven and npm dependencies, so it needs
+the `kmp-mcp` build tools in [src/kmp_mcp](src/kmp_mcp). The first build downloads Gradle, Maven and npm dependencies, so it needs
 network access.
 
 ## Install
@@ -115,7 +115,11 @@ then says `interrupted`). Stop reasons, the partial-commit case and recovery aft
 [docs/pipeline.md](docs/pipeline.md). Limits of one agent run (timeout, budget) and how to change them:
 [docs/agents.md](docs/agents.md).
 
-Tests (no Xcode, Gradle, Maven, npm, network or cloned projects needed): `uv run pytest`.
+Tests (no Xcode, Gradle, Maven, npm or cloned projects needed): `uv run pytest` runs the tests of `kmp_sdk` (`tests/`) and
+of `kmp_mcp` (`tests_mcp/`, the MCP server's own tests). `tests_mcp/test_wheel.py` builds the wheel and installs it into a
+temporary environment, so it needs network access for the dependencies (about a minute).
+Of the MCP repository's tests, those of its own agent files and shell wrappers are not included (they test files that are
+not part of this repository), and `test_wrappers.py` and `test_smoke.py` only had their path to the scripts changed.
 
 ## Results
 
@@ -142,8 +146,8 @@ The comparison, the verification of the result and the caveats are in [docs/benc
 
 ## Tested with
 
-Python 3.12, uv 0.13.10, `claude-agent-sdk` 0.2.200 (which bundles Claude Code 2.1.353), `mcp` 2.4.0 and `kmp-mcp`
-pinned to `15fb2dcd200f26b573f112107e46793ce144579c`. Other versions were not tried.
+Python 3.12, uv 0.13.10, `claude-agent-sdk` 0.2.200 (which bundles Claude Code 2.1.353), and `mcp` 2.4.0 (the locked
+versions in `uv.lock`). Other versions were not tried.
 
 ## Limitations
 

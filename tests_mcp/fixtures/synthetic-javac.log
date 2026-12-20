@@ -1,0 +1,7 @@
+[INFO] --- compiler:3.13.0:compile (default-compile) @ KMP_template_desktop ---
+[ERROR] COMPILATION ERROR :
+[ERROR] /Users/dev/harness/KMP_template_desktop/src/main/java/Main.java:[14,32] cannot find symbol
+[ERROR]   symbol:   method getFoo()
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile (default-compile) on project KMP_template_desktop: Compilation failure
+[ERROR] /Users/dev/harness/KMP_template_desktop/src/main/java/Main.java:[14,32] cannot find symbol

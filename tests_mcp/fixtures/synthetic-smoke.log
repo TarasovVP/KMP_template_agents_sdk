@@ -1,0 +1,2 @@
+getInfo() = Hello from KMP module!
+SMOKE FAIL (web/node): behaviour is broken, not the build: getDeviceModel() returned "Browser", expected "Node"
