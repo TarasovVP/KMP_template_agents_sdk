@@ -91,6 +91,11 @@ class FakeRunner:
         name = self.names.get(role, f"f_{role}.txt")
         clone = self.session.root / config.CLONE_DIRS[role]
         clone.mkdir(exist_ok=True)
+        if behavior == "second_file":      # a build fix in ANOTHER file; reports every file since the task started
+            other = f"g_{role}.txt"
+            (clone / other).write_text(f"{role} fix")
+            self.session.dirty[role][other] = "M"
+            return AgentReport("done", f"{role} summary", [name, other], []), run_data()
         if behavior in ("ok", "wrong_list", "blocked"):
             (clone / name).parent.mkdir(parents=True, exist_ok=True)
             (clone / name).write_text(f"{role} v{n}")
@@ -536,3 +541,51 @@ def test_cli_prints_the_partial_commit(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert '"commits"' in captured.out and "abc1234" in captured.out
     assert "PARTIAL COMMIT" in captured.err and "shared abc1234" in captured.err
+
+
+def test_build_retry_may_fix_another_file_and_report_everything_since_the_start(env):
+    # attempt 1 edits f_android.txt; the build fails; the retry edits g_android.txt and (as the feedback asks) lists
+    # both files. The baseline is the state before attempt 1, so both are changes.
+    err = [{"file": "A.kt", "line": 7, "message": "boom"}]
+    session, runner, record, pipe = env(make_plan(platforms=("android",)), builds=[{"android": err}],
+                                        behaviors={"android": {2: "second_file"}})
+    outcome = run(pipe)
+    assert outcome["status"] == "committed" and outcome["returns"]["android"] == 1
+    second = [s for s in record.data["steps"] if s["name"] == "agent:android"][1]
+    assert second["result"]["verification"] == "ok"
+    assert second["result"]["actual_changes"] == ["f_android.txt", "g_android.txt"]
+    commit = [c[1] for c in session.calls if c[0] == "commit"][0]
+    assert commit["paths"] == ["f_android.txt", "g_android.txt"]
+
+
+def test_one_baseline_per_role_per_run(env):
+    session, runner, _, pipe = env(make_plan(platforms=("web",)))
+    taken = []
+    orig = pipe._snapshot
+
+    async def counting(role):
+        taken.append(role)
+        return await orig(role)
+    pipe._snapshot = counting
+    err = [{"file": "W.js", "line": 1, "message": "x"}]
+    session.builds.append({"web": err})
+    run(pipe)
+    assert taken.count("web") == 3          # one baseline for the run, then one snapshot after each of the two attempts
+
+
+def test_a_later_propagate_does_not_make_ios_artifacts_the_agents_changes(env):
+    # shared changes, ios agent runs and passes; its build fails; shared is re-run and propagate rewrites the ios
+    # XCFramework; the ios agent is returned: the rewritten artifacts are not "changed but missing from files_changed"
+    err_ios = [{"file": "C.swift", "line": 1, "message": "x"}]
+    session, runner, record, pipe = env(make_plan(shared="x", platforms=("ios",)),
+                                        builds=[{"ios": err_ios, "shared": err_ios}])
+    outcome = run(pipe)
+    assert outcome["status"] == "committed", outcome
+    for step in record.data["steps"]:
+        if step["name"] == "agent:ios":
+            assert not [p for p in step["result"]["actual_changes"] if "shared-rev" in p]
+
+
+def test_prompts_ask_for_every_file_since_the_task_started():
+    for role in config.AGENT_ROLES:
+        assert "since the task started" in agents.system_prompt(role), role

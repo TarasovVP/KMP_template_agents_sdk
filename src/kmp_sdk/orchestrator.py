@@ -105,6 +105,7 @@ class Pipeline:
         self.tasks: dict[str, str] = {}
         self.reports: dict[str, AgentReport] = {}
         self.commits: dict[str, str] = {}
+        self.baselines: dict[str, dict] = {}      # per role: the clone as it was before the agent's first run
         self.verified: dict[str, set[str]] = {}   # per role: the files its agent really changed, report verified
         self.plan: Plan | None = None
 
@@ -148,14 +149,19 @@ class Pipeline:
     async def work(self, role: str, task: str, feedback: str | None = None) -> AgentReport:
         """Run an agent; check its report against the real changes; return it with feedback while returns last.
 
-        The baseline is taken once, before the first attempt: a retry that only corrects the report must still see the
-        edits of the earlier attempts as changes (they are what the report has to list)."""
-        before = await self._snapshot(role)
+        The baseline is taken once per role and run, before the agent's first attempt: every later call for the same
+        role (a retry after a failed report, a build or a propagate failure) still sees the earlier edits as changes,
+        because the report has to list every file changed since the task started."""
+        if role not in self.baselines:
+            self.baselines[role] = await self._snapshot(role)
+        before = self.baselines[role]
         while True:
             with self.record.step(f"agent:{role}", role=role, task=task, feedback=feedback) as step:
                 report, data = await self.run_agent(role, self._agent_task(role, task, feedback))
                 after = await self._snapshot(role)
-                changed = {p for p in after.keys() | before.keys() if before.get(p) != after.get(p)}
+                # propagate rewrites the iOS XCFramework after the baseline was taken (a shared retry): not the agent's
+                changed = {p for p in after.keys() | before.keys()
+                           if before.get(p) != after.get(p) and not is_propagation_artifact(role, p)}
                 diff = await self.session.call("git_diff", repo=role)
                 problem = self._verify(role, report, changed)
                 step["result"] = {"report": report.to_dict(), "run": asdict(data), "actual_changes": sorted(changed),
@@ -182,7 +188,8 @@ class Pipeline:
             problems.append(f"changed but missing from files_changed: {sorted(changed - reported)}")
         if problems:
             return ("files_changed does not match the real changes (git status of your project): "
-                    + "; ".join(problems) + ". Report exactly the files you changed.")
+                    + "; ".join(problems) + ". Report every file changed in your project since the task started, "
+                    "the earlier attempts included.")
         return None
 
     async def work_many(self, jobs: list[tuple[str, str, str | None]]) -> None:
