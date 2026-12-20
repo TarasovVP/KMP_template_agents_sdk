@@ -11,8 +11,13 @@ from .reports import ReportError
 
 def cmd_agent(args) -> int:
     from .agents import AgentRunError, run_agent
+    from .lock import RunLocked, RunLock
     try:
-        report, data = asyncio.run(run_agent(args.role, args.task))
+        with RunLock(config.ROOT, f"agent {args.role}"):
+            report, data = asyncio.run(run_agent(args.role, args.task))
+    except RunLocked as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 3
     except (AgentRunError, ReportError) as error:
         print(f"ERROR ({type(error).__name__}): {error}", file=sys.stderr)
         return 2
@@ -27,18 +32,23 @@ def partial_commit_notice(commits: dict) -> str:
 
 
 def cmd_run(args) -> int:
+    from .lock import RunLocked
     from .orchestrator import execute
+
     def progress(line: str) -> None:
         print(line, file=sys.stderr, flush=True)
 
     try:
         record, pipeline, outcome = asyncio.run(
             execute(args.task, dry_run=args.dry_run, parallel=args.parallel, progress=progress))
+    except RunLocked as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 3
     except KeyboardInterrupt:
-        progress("INTERRUPTED (Ctrl+C): the run was cancelled; its record has no outcome and the clones may hold "
-                 "uncommitted agent edits")
+        progress("INTERRUPTED (Ctrl+C): the run was cancelled and its record says so; the clones may hold uncommitted "
+                 "agent edits and a build may still be running (see docs/pipeline.md, After an interrupted run)")
         return 130
-    if pipeline.plan is not None:
+    if pipeline is not None and pipeline.plan is not None:
         print("PLAN:\n" + json.dumps(pipeline.plan.to_dict(), indent=2, ensure_ascii=False))
     print("OUTCOME: " + json.dumps(outcome, indent=2, ensure_ascii=False))
     if outcome["status"] == "stopped" and outcome.get("commits"):

@@ -371,15 +371,39 @@ class Pipeline:
 
 async def execute(task: str, dry_run: bool = False, parallel: bool = True, root: Path = config.ROOT,
                   progress=None):
-    """A whole run with the real agents and ONE orchestrator MCP session. Returns (record, pipeline, outcome)."""
+    """A whole run with the real agents and ONE orchestrator MCP session. Returns (record, pipeline, outcome).
+
+    pipeline is None if the run failed before there was one (the MCP session did not start). Whatever happens, the
+    record gets an outcome: stopped/error for an exception, interrupted for Ctrl+C (which is then re-raised).
+    Raises RunLocked, before anything is created, if another run holds the lock (a dry run needs no lock)."""
+    from contextlib import nullcontext
     from functools import partial
 
     from .agents import run_agent
+    from .lock import RunLock
     from .mcp_client import OrchestratorSession
 
-    record = RunRecord(task, {"dry_run": dry_run, "parallel": parallel}, root / "runs", progress=progress)
-    record.log(f"run record: {record.path}")
-    async with OrchestratorSession(root) as session:
-        pipeline = Pipeline(session, partial(run_agent, root=root), record, root, parallel)
-        outcome = await pipeline.run(task, dry_run)
+    with nullcontext() if dry_run else RunLock(root, "run"):
+        record = RunRecord(task, {"dry_run": dry_run, "parallel": parallel}, root / "runs", progress=progress)
+        record.log(f"run record: {record.path}")
+        pipeline = None
+        try:
+            async with OrchestratorSession(root) as session:
+                pipeline = Pipeline(session, partial(run_agent, root=root), record, root, parallel)
+                outcome = await pipeline.run(task, dry_run)
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            record.finish(_unfinished("interrupted", "interrupted (Ctrl+C); builds the servers had started may still "
+                                      "be running", pipeline))
+            raise
+        except Exception as error:   # the session did not start, or did not shut down cleanly
+            if record.data["outcome"] is None:
+                record.finish(_unfinished("stopped", f"{type(error).__name__}: {error}", pipeline, reason="error"))
+            outcome = record.data["outcome"]
     return record, pipeline, outcome
+
+
+def _unfinished(status: str, detail: str, pipeline, reason: str | None = None) -> dict:
+    outcome = {"status": status, "reason": reason or status, "detail": detail,
+               "returns": dict(pipeline.returns) if pipeline else {},
+               "commits": dict(pipeline.commits) if pipeline else {}}
+    return outcome

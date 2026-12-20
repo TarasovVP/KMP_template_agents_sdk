@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -605,3 +606,113 @@ def test_agent_timeout_and_budget_stop_the_run_with_their_own_reason(env, error,
     assert outcome["status"] == "stopped" and outcome["reason"] == reason and str(error) in outcome["detail"]
     assert "commit" not in session.names() and "build_all" not in session.names()
     assert record.data["outcome"]["reason"] == reason
+
+
+# ---- locks, crashes and interrupts ----
+
+def test_the_run_lock_is_exclusive_and_released(tmp_path):
+    from kmp_sdk.lock import RunLock, RunLocked
+    with RunLock(tmp_path, "agent web") as first:
+        assert '"pid"' in first.path.read_text()
+        with pytest.raises(RunLocked, match="another kmp-sdk process holds the run lock"):
+            with RunLock(tmp_path, "agent web"):
+                pass
+    with RunLock(tmp_path, "run"):          # released by the first one's exit
+        pass
+
+
+def test_execute_refuses_to_start_while_locked_and_creates_nothing(tmp_path):
+    from kmp_sdk import orchestrator
+    from kmp_sdk.lock import RunLock, RunLocked
+    with RunLock(tmp_path, "run"):
+        with pytest.raises(RunLocked):
+            asyncio.run(orchestrator.execute("task", root=tmp_path))
+    assert [p.name for p in (tmp_path / "runs").iterdir()] == [".lock"]
+
+
+def test_dry_run_needs_no_lock(tmp_path, monkeypatch):
+    from kmp_sdk import mcp_client, orchestrator
+    from kmp_sdk.lock import RunLock
+
+    class Session:
+        def __init__(self, root): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): return None
+    monkeypatch.setattr(mcp_client, "OrchestratorSession", Session)
+
+    async def planner(role, task, **kw):
+        return make_plan(platforms=("web",)), run_data()
+    monkeypatch.setattr(agents, "run_agent", planner)
+    with RunLock(tmp_path, "run"):
+        record, pipeline, outcome = asyncio.run(orchestrator.execute("task", dry_run=True, root=tmp_path))
+    assert outcome["status"] == "dry_run"
+
+
+def test_a_session_that_does_not_start_is_recorded_as_a_stop(tmp_path, monkeypatch, capsys):
+    from kmp_sdk import cli, mcp_client, orchestrator
+
+    class Broken:
+        def __init__(self, root): pass
+        async def __aenter__(self): raise FileNotFoundError("kmp-mcp is missing")
+        async def __aexit__(self, *exc): return None
+    monkeypatch.setattr(mcp_client, "OrchestratorSession", Broken)
+    record, pipeline, outcome = asyncio.run(orchestrator.execute("task", root=tmp_path))
+    assert pipeline is None
+    assert outcome["status"] == "stopped" and outcome["reason"] == "error" and "kmp-mcp is missing" in outcome["detail"]
+    saved = json.loads(record.path.read_text())
+    assert saved["outcome"]["reason"] == "error" and saved["ended"]
+    # and the CLI prints it instead of a traceback
+    monkeypatch.setattr(orchestrator, "execute", lambda *a, **k: _async_value((record, None, outcome)))
+    assert cli.main(["run", "task"]) == 1
+    assert "kmp-mcp is missing" in capsys.readouterr().out
+
+
+async def _async_value(value):
+    return value
+
+
+def test_ctrl_c_is_written_to_the_record_and_reraised(tmp_path, monkeypatch):
+    from kmp_sdk import mcp_client, orchestrator
+
+    class Session:
+        def __init__(self, root): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): return None
+    monkeypatch.setattr(mcp_client, "OrchestratorSession", Session)
+
+    async def cancelled(self, task, dry_run=False):
+        self.commits["shared"] = "abc"
+        self.returns["web"] = 1
+        raise asyncio.CancelledError
+    monkeypatch.setattr(orchestrator.Pipeline, "run", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(orchestrator.execute("task", root=tmp_path))
+    run_json = next((tmp_path / "runs").glob("*/run.json"))
+    saved = json.loads(run_json.read_text())
+    assert saved["outcome"]["status"] == "interrupted" and saved["ended"]
+    assert saved["outcome"]["commits"] == {"shared": "abc"} and saved["outcome"]["returns"]["web"] == 1
+
+
+def test_cli_exits_3_when_locked(monkeypatch, capsys):
+    from kmp_sdk import cli, orchestrator
+    from kmp_sdk.lock import RunLocked
+
+    async def locked(*a, **k):
+        raise RunLocked("another kmp-sdk run is running (pid 1)")
+    monkeypatch.setattr(orchestrator, "execute", locked)
+    assert cli.main(["run", "task"]) == 3
+    assert "another kmp-sdk run" in capsys.readouterr().err
+
+
+def test_a_progress_text_that_cannot_be_built_does_not_end_the_run(tmp_path):
+    lines = []
+    record = RunRecord("task", {}, tmp_path / "runs", progress=lines.append)
+    with record.step("build_all") as step:      # a result of an unexpected shape: describe_end used to raise here
+        step["result"] = {"ok": False, "projects": [{"ok": False}]}
+    assert any("progress text unavailable" in line for line in lines)
+    assert record.data["steps"][0]["ended"] and not record.data["steps"][0].get("error")
+    with pytest.raises(ValueError, match="the real error"):
+        with record.step("commit:web") as step:
+            step["result"] = {"refused": 5}
+            raise ValueError("the real error")
+    assert record.data["steps"][1]["error"].endswith("the real error")

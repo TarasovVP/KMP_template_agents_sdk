@@ -10,6 +10,15 @@ def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
+def safe(describe, *args) -> str:
+    """The progress text of a step. It is for people: a result of an unexpected shape must never raise, least of all
+    inside the `finally` of a step, where it would replace the error that is being handled."""
+    try:
+        return describe(*args)
+    except Exception as error:
+        return f"(progress text unavailable: {type(error).__name__})"
+
+
 def describe_end(step: dict) -> str:
     """One short line about a finished step, for the progress output (never read back by anything)."""
     name, result = step["name"], step.get("result") or {}
@@ -75,7 +84,7 @@ class RunRecord:
         step = {"name": name, "started": now(), "ended": None, "input": input_data, "result": None}
         self.data["steps"].append(step)
         self.save()
-        self.log(f"{name}: {describe_start(name, input_data)}")
+        self.log(f"{name}: {safe(describe_start, name, input_data)}")
         try:
             yield step
         except BaseException as error:
@@ -84,7 +93,7 @@ class RunRecord:
         finally:
             step["ended"] = now()
             self.save()
-            self.log(f"{name}: {describe_end(step)}")
+            self.log(f"{name}: {safe(describe_end, step)}")
 
     def log(self, message: str) -> None:
         """Progress line with a time stamp; a failing printer never affects the run."""
