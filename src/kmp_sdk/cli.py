@@ -65,7 +65,11 @@ def cmd_report(args) -> int:
     if not (run_dir / "run.json").is_file():
         print(f"ERROR: no run.json in {run_dir}", file=sys.stderr)
         return 2
-    _, text = write_report(run_dir)
+    try:
+        _, text = write_report(run_dir)
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"ERROR: {run_dir / 'run.json'} cannot be reported ({type(error).__name__}: {error})", file=sys.stderr)
+        return 2
     print(text)
     print(f"saved: {run_dir / 'report.json'}, {run_dir / 'report.md'}")
     return 0

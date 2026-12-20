@@ -62,7 +62,7 @@ def test_success_aggregation_with_retries(tmp_path):
     assert totals["retries"] == 1 and totals["agent_runs"] == 6
     assert report["orchestrator_share"]["share"] == pytest.approx(0.078 / 0.140175)
     assert report["denials"] == {"sdk_permission_denials": 1, "gate_refusals": 0, "server_denial_log": 0, "total": 1}
-    assert report["warnings"] == []
+    assert [w for w in report["warnings"] if "no message log" not in w] == []    # the fixture has no logs on disk
     assert [r["role"] for r in report["rows"]][:2] == ["planner", "shared"]
 
 
@@ -223,3 +223,70 @@ def test_the_awake_clock_is_the_one_that_stops_in_sleep():
         assert hasattr(time, "CLOCK_UPTIME_RAW")                # not the continuous clock that counts sleep
         assert abs(awake() - time.clock_gettime(time.CLOCK_UPTIME_RAW)) < 1
     assert awake() > 0
+
+
+# ---- partial and damaged records ----
+
+def test_a_record_with_no_steps_and_no_end_still_reports():
+    record = {"task": "t", "flags": {}, "started": "2026-12-19T10:00:00+02:00", "ended": None, "plan": None,
+              "steps": [], "outcome": None}
+    report = metrics.build_report(record, Path("/nonexistent"))
+    text = metrics.render(report)
+    assert report["time"]["wall_s"] == 0 and "unfinished" in text
+    assert any("no end time" in w for w in report["warnings"])
+
+
+def test_a_killed_run_has_an_open_step_and_no_outcome():
+    record = load("run_success.json")
+    record["ended"], record["outcome"] = None, None
+    record["steps"][-1]["ended"] = None                       # the process died inside the last step
+    report = metrics.build_report(record, Path("/nonexistent"))
+    assert any("never ended" in w for w in report["warnings"]) and any("no end time" in w for w in report["warnings"])
+    assert report["time"]["wall_s"] > 0 and "unfinished" in metrics.render(report)
+
+
+def test_a_truncated_log_line_is_skipped_not_fatal(tmp_path):
+    good = {"_type": "AssistantMessage", "message_id": "m1", "model": "claude-opus-5-5",
+            "usage": {"input_tokens": 3, "output_tokens": 5}, "content": [{"_type": "ToolUseBlock", "id": "t1", "name": "Read"}]}
+    log = tmp_path / "a.jsonl"
+    log.write_text(json.dumps(good) + "\n[1, 2]\n" + json.dumps(good)[:40])           # a list line, then a cut line
+    out = metrics.read_log(str(log))
+    assert out["tokens"]["claude-opus-5-5"]["output"] == 5 and out["calls"] == 1 and out["unreadable_lines"] == 1
+
+
+def test_a_run_with_a_missing_or_damaged_log_is_reported_with_warnings(tmp_path):
+    record = load("run_success.json")
+    shared = next(s for s in record["steps"] if s["name"] == "agent:shared")
+    shared["result"]["run"]["log_path"] = str(tmp_path / "gone.jsonl")
+    damaged = tmp_path / "bad.jsonl"
+    damaged.write_text("{not json\n")
+    web = next(s for s in record["steps"] if s["name"] == "agent:web")
+    web["result"]["run"]["log_path"] = str(damaged)
+    report = metrics.build_report(record, Path("/nonexistent"))
+    assert any("agent:shared" in w and "tool calls are unknown" in w for w in report["warnings"])
+    assert any("agent:web" in w and "unreadable" in w for w in report["warnings"])
+
+
+def test_an_unpriced_model_is_a_warning_with_its_tokens_kept():
+    record = load("run_success.json")
+    web = next(s for s in record["steps"] if s["name"] == "agent:web")
+    usage = web["result"]["run"]["model_usage"]
+    usage["claude-mystery-9"] = {"inputTokens": 1000, "outputTokens": 10, "cacheReadInputTokens": 0,
+                                 "cacheCreationInputTokens": 0}
+    report = metrics.build_report(record, Path("/nonexistent"))
+    assert any("claude-mystery-9" in w and "NOT in the totals" in w for w in report["warnings"])
+    assert report["totals"]["tokens"]["input"] > 0 and report["totals"]["cost_usd"] > 0
+
+
+def test_a_failed_run_says_its_cost_is_missing(tmp_path):
+    report = metrics.build_report(load("run_failed.json"), tmp_path)
+    assert any("NOT in the totals" in w for w in report["warnings"])
+
+
+def test_report_command_on_a_damaged_run_json_is_an_error_not_a_traceback(tmp_path, capsys):
+    from kmp_sdk import cli
+    (tmp_path / "run.json").write_text('{"task": "t", "steps": [')
+    assert cli.main(["report", str(tmp_path)]) == 2
+    assert "cannot be reported" in capsys.readouterr().err
+    (tmp_path / "run.json").write_text('{"task": "t"}')                       # valid JSON, not a run record
+    assert cli.main(["report", str(tmp_path)]) == 2

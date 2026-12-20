@@ -79,13 +79,19 @@ def _zero() -> dict:
 def read_log(path: str | None) -> dict:
     """Per-message usage and tool calls from logs/<ts>-<role>.jsonl: usage counted once per message id (field-wise
     maximum over its lines, as usage-report.sh does), tool calls once per tool_use id."""
-    out = {"tokens": {}, "calls": None, "max_prompt": {}}
+    out = {"tokens": {}, "calls": None, "max_prompt": {}, "unreadable_lines": 0}
     if not path or not Path(path).is_file():
         return out
     messages, tools = {}, set()
-    for line in Path(path).read_text().splitlines():
-        record = json.loads(line)
-        if record.get("_type") != "AssistantMessage":
+    for line in Path(path).read_text(errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:          # the last line of a log whose writer was killed mid-write, or damage
+            out["unreadable_lines"] += 1
+            continue
+        if not isinstance(record, dict) or record.get("_type") != "AssistantMessage":
             continue
         usage, mid, model = record.get("usage") or {}, record.get("message_id"), record.get("model") or "?"
         if mid and usage:
@@ -147,11 +153,11 @@ def denials_in_window(root: Path, start: datetime, end: datetime) -> list[dict]:
     path = root / "logs" / "hook-denials.jsonl"
     found = []
     if path.is_file():
-        for line in path.read_text().splitlines():
+        for line in path.read_text(errors="replace").splitlines():
             try:
                 entry = json.loads(line)
                 when = datetime.strptime(entry["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, TypeError):
                 continue
             if start <= when <= end:
                 found.append(entry)
@@ -214,21 +220,31 @@ def build_report(record: dict, root: Path = config.ROOT) -> dict:
         data = result.get("run") if role else None
         if role and data is None:
             runs.append({"step": step["name"], "role": role, "no_data": True, "error": step.get("error")})
-            warnings.append(f"{step['name']}: no run data (the run failed before a result): {step.get('error')}")
+            warnings.append(f"{step['name']}: no run data (the run failed before a result): {step.get('error')}. Its "
+                            "tokens and cost are NOT in the totals.")
             continue
         if not role:
             continue
         models, run_cost, run_tokens = {}, 0.0, _zero()
         for model, entry in (data.get("model_usage") or {}).items():
             tokens, w = tokens_of(entry)
-            usd, w2 = cost_of(model, tokens)
+            try:
+                usd, w2 = cost_of(model, tokens)
+            except ValueError as error:      # a model the price table does not know: keep its tokens, say so
+                usd, w2 = 0.0, [f"{error}. Its tokens are counted, its cost is NOT in the totals."]
             warnings += [f"{step['name']}: {x}" for x in w + w2]
             models[model] = {"tokens": tokens, "cost_usd": usd, "sdk_cost_usd": entry.get("costUSD")}
             run_cost += usd
             run_tokens = _add(run_tokens, tokens)
         log = read_log(data.get("log_path"))
+        if log["calls"] is None:
+            warnings.append(f"{step['name']}: no message log ({data.get('log_path')}): tool calls are unknown "
+                            "and counted as 0")
+        if log["unreadable_lines"]:
+            warnings.append(f"{step['name']}: {log['unreadable_lines']} unreadable line(s) in the message log were "
+                            "skipped (a killed run?)")
         for model, prompt in log["max_prompt"].items():
-            if price_family(model) == "haiku" and prompt > HAIKU_PROMPT_LIMIT:
+            if "haiku" in model and prompt > HAIKU_PROMPT_LIMIT:
                 warnings.append(f"{step['name']}: a Haiku prompt of {prompt} tokens is over {HAIKU_PROMPT_LIMIT}; "
                                 "the price table is for prompts up to that size")
         sdk = data.get("total_cost_usd")
@@ -283,7 +299,15 @@ def build_report(record: dict, root: Path = config.ROOT) -> dict:
     sdk_cost = sum((r["sdk_cost_usd"] or 0.0) for r in runs if not r.get("no_data"))
     planner_cost = roles.get("planner", {}).get("cost_usd", 0.0)
 
-    start, end = _time(record["started"]), _time(record["ended"] or record["steps"][-1]["ended"])
+    start = _time(record["started"])
+    marks = [record.get("ended"), *(x for st in record["steps"] for x in (st.get("ended"), st.get("started")))]
+    end = max([start, *(_time(m) for m in marks if m)])      # an unfinished record ends at its last known time
+    if not record.get("ended"):
+        warnings.append("the record has no end time: the run was interrupted or killed; wall time runs to the last "
+                        "step that wrote to it")
+    for step in record["steps"]:
+        if step.get("started") and not step.get("ended"):
+            warnings.append(f"{step['name']}: never ended (the process was killed); left out of the phase times")
     wall = (end - start).total_seconds()
     phases = {}
     for label, prefixes in PHASES:
@@ -335,7 +359,7 @@ def usd(x: float | None, digits: int = 3) -> str:
 
 
 def table(head: list[str], body: list[list[str]], total_last: bool = False) -> str:
-    widths = [max(len(head[i]), *(len(r[i]) for r in body)) for i in range(len(head))]
+    widths = [max([len(head[i]), *(len(r[i]) for r in body)]) for i in range(len(head))]   # body may be empty
 
     def line(row):
         return "| " + " | ".join(c.ljust(widths[i]) if i < 2 else c.rjust(widths[i]) for i, c in enumerate(row)) + " |"
