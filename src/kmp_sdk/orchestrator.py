@@ -444,8 +444,11 @@ async def execute(task: str, dry_run: bool = False, parallel: bool = True, root:
                 pipeline = Pipeline(session, partial(run_agent, root=root), record, root, parallel)
                 outcome = await pipeline.run(task, dry_run)
         except (asyncio.CancelledError, KeyboardInterrupt):
-            record.finish(_unfinished("interrupted", "interrupted (Ctrl+C); builds the servers had started may still "
-                                      "be running", pipeline))
+            # an outcome already recorded stays: a run that committed and was interrupted while the session shut down
+            # is a committed run
+            if record.data["outcome"] is None:
+                record.finish(_unfinished("interrupted", "interrupted (Ctrl+C); builds the servers had started may "
+                                          "still be running", pipeline))
             raise
         except Exception as error:   # the session did not start, or did not shut down cleanly
             if record.data["outcome"] is None:
@@ -458,4 +461,6 @@ def _unfinished(status: str, detail: str, pipeline, reason: str | None = None) -
     outcome = {"status": status, "reason": reason or status, "detail": detail,
                "returns": dict(pipeline.returns) if pipeline else {},
                "commits": dict(pipeline.commits) if pipeline else {}}
+    if pipeline and pipeline.also_failed:
+        outcome["also_failed"] = list(pipeline.also_failed)      # as in the normal path of Pipeline.run
     return outcome

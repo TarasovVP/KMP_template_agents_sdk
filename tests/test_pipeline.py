@@ -698,6 +698,46 @@ def test_ctrl_c_is_written_to_the_record_and_reraised(tmp_path, monkeypatch):
     assert saved["outcome"]["commits"] == {"shared": "abc"} and saved["outcome"]["returns"]["web"] == 1
 
 
+def test_an_interrupt_after_the_outcome_is_recorded_does_not_overwrite_it(tmp_path, monkeypatch):
+    from kmp_sdk import mcp_client, orchestrator
+
+    class Session:
+        def __init__(self, root): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): raise asyncio.CancelledError      # Ctrl+C while the session shuts down
+    monkeypatch.setattr(mcp_client, "OrchestratorSession", Session)
+
+    async def committed(self, task, dry_run=False):
+        outcome = {"status": "committed", "commits": {"shared": "abc"}, "returns": {}}
+        self.record.finish(outcome)
+        return outcome
+    monkeypatch.setattr(orchestrator.Pipeline, "run", committed)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(orchestrator.execute("task", root=tmp_path))
+    saved = json.loads(next((tmp_path / "runs").glob("*/run.json")).read_text())
+    assert saved["outcome"]["status"] == "committed" and saved["outcome"]["commits"] == {"shared": "abc"}
+
+
+def test_an_interrupted_record_keeps_the_failures_of_parallel_agents(tmp_path, monkeypatch):
+    from kmp_sdk import mcp_client, orchestrator
+
+    class Session:
+        def __init__(self, root): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): return None
+    monkeypatch.setattr(mcp_client, "OrchestratorSession", Session)
+
+    async def cancelled(self, task, dry_run=False):
+        self.also_failed.append("AgentTimeout: web did not finish")
+        raise asyncio.CancelledError
+    monkeypatch.setattr(orchestrator.Pipeline, "run", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(orchestrator.execute("task", root=tmp_path))
+    saved = json.loads(next((tmp_path / "runs").glob("*/run.json")).read_text())
+    assert saved["outcome"]["status"] == "interrupted"
+    assert saved["outcome"]["also_failed"] == ["AgentTimeout: web did not finish"]
+
+
 def test_cli_exits_3_when_locked(monkeypatch, capsys):
     from kmp_sdk import cli, orchestrator
     from kmp_sdk.lock import RunLocked
