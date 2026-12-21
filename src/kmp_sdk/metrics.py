@@ -295,8 +295,16 @@ def build_report(record: dict, root: Path = config.ROOT) -> dict:
     total_tokens = _zero()
     for run in (r for r in runs if not r.get("no_data")):
         total_tokens = _add(total_tokens, run["tokens"])
-    cost = sum(r["cost_usd"] for r in runs if not r.get("no_data"))
-    sdk_cost = sum((r["sdk_cost_usd"] or 0.0) for r in runs if not r.get("no_data"))
+    measured = [r for r in runs if not r.get("no_data")]
+    cost = sum(r["cost_usd"] for r in measured)
+    # the cross-check covers only the runs that have an SDK cost: a missing one is not a cost of zero
+    with_sdk = [r for r in measured if r["sdk_cost_usd"] is not None]
+    without_sdk = [r["step"] for r in measured if r["sdk_cost_usd"] is None]
+    sdk_cost = sum(r["sdk_cost_usd"] for r in with_sdk) if with_sdk else None
+    difference = sum(r["cost_usd"] for r in with_sdk) - sdk_cost if with_sdk else None
+    if without_sdk:
+        warnings.append(f"{len(without_sdk)} of {len(measured)} runs had no SDK cost ({', '.join(without_sdk)}): the "
+                        "SDK total and the difference cover only the other runs.")
     planner_cost = roles.get("planner", {}).get("cost_usd", 0.0)
 
     start = _time(record["started"])
@@ -330,7 +338,8 @@ def build_report(record: dict, root: Path = config.ROOT) -> dict:
     return {
         "task": record["task"], "flags": record.get("flags"), "started": record["started"], "ended": record["ended"],
         "outcome": outcome, "runs": runs, "rows": ordered_rows, "roles": roles,
-        "totals": {"cost_usd": cost, "sdk_cost_usd": sdk_cost, "difference_usd": cost - sdk_cost,
+        "totals": {"cost_usd": cost, "sdk_cost_usd": sdk_cost, "difference_usd": difference,
+                   "runs_without_sdk_cost": without_sdk,
                    "tokens": total_tokens, "turns": sum(r["turns"] for r in roles.values()),
                    "calls": sum(r["calls"] for r in roles.values()), "agent_runs": len(runs),
                    "retries": sum(returns.values()), "retries_by_role": returns},
@@ -423,7 +432,8 @@ def render(report: dict) -> str:
             body.append([r["step"], "no data", "", "", "", "", ""])
             continue
         body.append([r["step"], ", ".join(r["models"]), str(r["turns"]), str(r["calls"]), usd(r["cost_usd"], 5),
-                     usd(r["sdk_cost_usd"], 5), f"{r['difference_usd']:+.6f}"])
+                     usd(r["sdk_cost_usd"], 5),
+                     "n/a" if r["difference_usd"] is None else f"{r['difference_usd']:+.6f}"])
     out += [table(["run", "models", "turns", "calls", "computed", "SDK", "difference"], body), ""]
     out += ["## Time by phase", "",
             table(["phase", "wall", "share", "steps", "sum of steps"],

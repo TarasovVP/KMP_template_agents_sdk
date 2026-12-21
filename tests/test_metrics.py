@@ -290,3 +290,42 @@ def test_report_command_on_a_damaged_run_json_is_an_error_not_a_traceback(tmp_pa
     assert "cannot be reported" in capsys.readouterr().err
     (tmp_path / "run.json").write_text('{"task": "t"}')                       # valid JSON, not a run record
     assert cli.main(["report", str(tmp_path)]) == 2
+
+
+def _without_sdk_cost(record, only_step=None):
+    """run_success.json with total_cost_usd removed from the runs (all of them, or from the steps named only_step)."""
+    for step in record["steps"]:
+        run = (step.get("result") or {}).get("run")
+        if run is not None and (only_step is None or step["name"] == only_step):
+            del run["total_cost_usd"]
+    return record
+
+
+def test_a_run_without_sdk_cost_is_reported_as_na(tmp_path):
+    report = metrics.build_report(_without_sdk_cost(load("run_success.json")), tmp_path)
+    assert all(r["sdk_cost_usd"] is None and r["difference_usd"] is None for r in report["runs"])
+    totals = report["totals"]
+    assert totals["sdk_cost_usd"] is None and totals["difference_usd"] is None      # not 0.0, not the whole cost
+    assert totals["cost_usd"] == pytest.approx(0.140175)
+    assert len(totals["runs_without_sdk_cost"]) == 6
+    assert any("6 of 6 runs had no SDK cost" in w for w in report["warnings"])
+    text = metrics.render(report)                                                     # used to raise TypeError
+    assert "n/a" in text and "had no SDK cost" in text
+
+
+def test_the_difference_covers_only_the_runs_that_have_an_sdk_cost(tmp_path):
+    report = metrics.build_report(_without_sdk_cost(load("run_success.json"), "agent:shared"), tmp_path)
+    totals = report["totals"]
+    # shared (0.036 computed) has no SDK cost; the other five runs keep their difference of -0.0001 in total
+    assert totals["runs_without_sdk_cost"] == ["agent:shared"]
+    assert totals["sdk_cost_usd"] == pytest.approx(0.140275 - 0.036)
+    assert totals["difference_usd"] == pytest.approx(-0.0001)
+    assert totals["cost_usd"] == pytest.approx(0.140175)
+    assert any("1 of 6 runs had no SDK cost" in w and "agent:shared" in w for w in report["warnings"])
+    assert "had no SDK cost" in metrics.render(report)
+
+
+def test_a_report_with_every_sdk_cost_has_no_such_warning(tmp_path):
+    report = metrics.build_report(load("run_success.json"), tmp_path)
+    assert report["totals"]["runs_without_sdk_cost"] == []
+    assert not [w for w in report["warnings"] if "no SDK cost" in w]
