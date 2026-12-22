@@ -188,6 +188,82 @@ def test_shared_build_failure_reruns_shared_then_propagates(env):
     assert names[:5] == ["propagate", "build_all", "propagate", "build_all", "commit"]
 
 
+def _events(session, runner, pipe):
+    """A list of what happens, in order: the agents (not the planner) and the acting tools. It is cut at the first
+    commit, which is where the build cycle ends (the commits themselves come one per repository)."""
+    events = []
+    orig_call, orig_agent = session.call, pipe.run_agent
+
+    async def call(tool, **kw):
+        if tool not in ("git_status", "git_diff", "contract") and "commit" not in events:
+            events.append(tool)
+        return await orig_call(tool, **kw)
+
+    async def agent(role, task):
+        if role != "planner":
+            events.append(f"agent:{role}")
+        return await orig_agent(role, task)
+    session.call, pipe.run_agent = call, agent
+    return events
+
+
+def test_shared_is_repaired_before_the_platforms_and_they_are_returned_only_if_still_red(env):
+    err = [{"file": "S.kt", "line": 1, "message": "bad"}]
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)),
+                                   builds=[{"shared": err, "web": err}, {"web": err}])
+    events = _events(session, runner, pipe)
+    assert run(pipe)["status"] == "committed"
+    assert events == ["agent:shared", "propagate", "agent:web", "build_all",          # first build: both red
+                      "agent:shared", "propagate", "build_all",                        # shared alone, then a new build
+                      "agent:web", "build_all", "commit"]                              # web: still red, returned now
+    web_feedback = [t for r, t in runner.calls if r == "web"][1]
+    assert "FEEDBACK" in web_feedback and "build_all() failed" in web_feedback
+
+
+def test_a_platform_that_was_red_only_because_of_shared_is_not_returned(env):
+    err = [{"file": "S.kt", "line": 1, "message": "bad"}]
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)), builds=[{"shared": err, "web": err}])
+    events = _events(session, runner, pipe)
+    outcome = run(pipe)
+    assert outcome["status"] == "committed" and outcome["returns"]["shared"] == 1 and outcome["returns"]["web"] == 0
+    assert [r for r, _ in runner.calls] == ["shared", "web", "shared"]
+    assert events == ["agent:shared", "propagate", "agent:web", "build_all", "agent:shared", "propagate", "build_all",
+                      "commit"]
+
+
+def test_shared_and_platform_failures_never_run_together(env):
+    err = [{"file": "S.kt", "line": 1, "message": "bad"}]
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("android", "web")),
+                                   builds=[{"shared": err, "android": err, "web": err}, {"android": err, "web": err}])
+    events = _events(session, runner, pipe)
+    assert run(pipe)["status"] == "committed"
+    second = events[events.index("build_all") + 1:]
+    # shared, propagate, build_all, and only then the two platforms (together), then the last build
+    assert second[:3] == ["agent:shared", "propagate", "build_all"]
+    assert sorted(second[3:5]) == ["agent:android", "agent:web"] and second[5:] == ["build_all", "commit"]
+
+
+def test_a_platform_only_failure_is_returned_at_once_without_propagate(env):
+    err = [{"file": "A.kt", "line": 7, "message": "boom"}]
+    session, runner, _, pipe = env(make_plan(platforms=("android", "web")), builds=[{"android": err, "web": err}])
+    events = _events(session, runner, pipe)
+    assert run(pipe)["status"] == "committed"
+    # no propagate in the build cycle (the fake gate asks for one at the commit, after the cycle: see `_events`)
+    first_build = events.index("build_all")
+    after = events[first_build + 1:]
+    assert sorted(after[:2]) == ["agent:android", "agent:web"] and after[2] == "build_all"
+
+
+def test_the_retry_limit_still_stops_when_shared_keeps_failing(env):
+    err = [{"file": "S.kt", "line": 1, "message": "bad"}]
+    session, runner, _, pipe = env(make_plan(shared="x", platforms=("web",)),
+                                   builds=[{"shared": err, "web": err}] * 5)
+    outcome = run(pipe)
+    assert outcome["status"] == "stopped" and outcome["reason"] == "build_failed"
+    assert "retry limit reached for shared" in outcome["detail"]
+    assert outcome["returns"]["shared"] == 2 and outcome["returns"]["web"] == 0 and "commit" not in session.names()
+
+
 def test_retry_limit_stops_without_commit(env):
     err = [{"file": "A.kt", "line": 7, "message": "boom"}]
     session, runner, _, pipe = env(make_plan(platforms=("android",)), builds=[{"android": err}] * 5)
@@ -584,9 +660,10 @@ def test_a_later_propagate_does_not_make_ios_artifacts_the_agents_changes(env):
     # XCFramework; the ios agent is returned: the rewritten artifacts are not "changed but missing from files_changed"
     err_ios = [{"file": "C.swift", "line": 1, "message": "x"}]
     session, runner, record, pipe = env(make_plan(shared="x", platforms=("ios",)),
-                                        builds=[{"ios": err_ios, "shared": err_ios}])
+                                        builds=[{"ios": err_ios, "shared": err_ios}, {"ios": err_ios}])
     outcome = run(pipe)
     assert outcome["status"] == "committed", outcome
+    assert [r for r, _ in runner.calls] == ["shared", "ios", "shared", "ios"]
     for step in record.data["steps"]:
         if step["name"] == "agent:ios":
             assert not [p for p in step["result"]["actual_changes"] if "shared-rev" in p]

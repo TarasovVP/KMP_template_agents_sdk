@@ -266,7 +266,11 @@ class Pipeline:
         return result
 
     async def green_build(self) -> None:
-        """build_all; on errors re-run only the affected agents with the errors, then again. Limit: max_returns."""
+        """build_all; on errors re-run the affected agents with the errors, then again. Limit: max_returns.
+
+        Shared goes first and alone: the consumers are built against what propagate hands them from shared, so a
+        platform that fails next to a failing shared may fail only because of it. Shared is returned, propagate runs,
+        build_all runs again, and only the platforms that still fail are returned (together, as before)."""
         while True:
             result = await self.build_all()
             if result["ok"]:
@@ -278,18 +282,22 @@ class Pipeline:
                 raise Stop("build_failed", f"failed projects with no agent to return them to: {unknown or '[]'}; all "
                            f"failed: {[p['name'] for p in failed]}\n"
                            + "\n".join(f"{p['name']}:\n{format_errors(p)}" for p in failed))
-            exhausted = [r for r in affected if self.returns[r] >= self.max_returns]
+            # the agents returned in this round: shared alone while it fails, otherwise the failing platforms
+            now = ["shared"] if "shared" in affected else affected
+            exhausted = [r for r in now if self.returns[r] >= self.max_returns]
             if exhausted:
                 raise Stop("build_failed", "retry limit reached for " + ", ".join(exhausted) + "\n"
                            + "\n".join(f"{p['name']}:\n{format_errors(p)}" for p in failed))
             jobs = []
             for p in failed:
                 role = p["name"]
+                if role not in now:
+                    continue
                 self._take_return(role)
                 jobs.append((role, self.tasks.get(role) or "Fix the build failure of your project.",
                              f"build_all() failed in your project:\n{format_errors(p)}"))
             await self.work_many(jobs)
-            if "shared" in affected:
+            if "shared" in now:
                 await self.propagate()
 
     # ---- commit ----
