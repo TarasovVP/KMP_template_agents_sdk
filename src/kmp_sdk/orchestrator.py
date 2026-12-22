@@ -118,6 +118,17 @@ def needs_propagate(refusal: str) -> bool:
     return any(marker in refusal for marker in PROPAGATE_REFUSALS)
 
 
+def file_sha256(file: Path) -> str:
+    """The sha256 of a file's content, read in chunks (never all in memory); "absent" if it is not a file."""
+    if not file.is_file():
+        return "absent"
+    try:
+        with file.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+    except FileNotFoundError:      # gone between the check and the open
+        return "absent"
+
+
 def format_errors(project: dict) -> str:
     lines = [f"- {e.get('file')}:{e.get('line')}: {e.get('message')}" for e in project.get("errors") or []]
     if not lines and project.get("tail"):
@@ -156,13 +167,16 @@ class Pipeline:
             raise Stop(stop.reason, f"{role}: {stop.detail}") from None
 
     async def _snapshot(self, role: str) -> dict[str, tuple]:
-        """{path: (status code, content hash)} of everything changed in the clone, from git_status and the files."""
-        snap = {}
-        for path, code in (await self._status(role)).items():
-            file = self._clone(role) / path
-            digest = hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else "absent"
-            snap[path] = (code, digest)
-        return snap
+        """{path: (status code, content hash)} of everything changed in the clone, from git_status and the files.
+
+        The propagation artifacts (the iOS XCFramework, which can be large) are left out: work() filters them out of
+        every comparison anyway. The files are hashed in chunks in a worker thread, so that agents running in parallel
+        are not held up while a big file is read."""
+        status = {path: code for path, code in (await self._status(role)).items()
+                  if not is_propagation_artifact(role, path)}
+        clone = self._clone(role)
+        digests = await asyncio.to_thread(lambda: [file_sha256(clone / path) for path in status])
+        return {path: (code, digest) for (path, code), digest in zip(status.items(), digests)}
 
     def _take_return(self, role: str) -> bool:
         if self.returns[role] >= self.max_returns:

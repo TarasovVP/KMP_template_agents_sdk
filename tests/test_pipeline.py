@@ -981,3 +981,78 @@ def test_every_parallel_failure_is_in_the_outcome_not_only_the_first(env):
     assert sorted(r for r, _ in runner.calls) == ["android", "desktop", "web"]     # all three ran to the end
     session, runner, _, pipe = env(make_plan(platforms=("android",)))
     assert "also_failed" not in run(pipe)
+
+
+# ---- _snapshot: chunks, off the event loop, without the propagation artifacts ----
+
+def _snapshot_of(env, files, dirty_extra=()):
+    """A pipeline whose ios clone holds `files` ({path: bytes}) and whose status lists them (plus dirty_extra)."""
+    session, _, _, pipe = env(make_plan())
+    clone = session.root / config.CLONE_DIRS["ios"]
+    for path, data in files.items():
+        (clone / path).parent.mkdir(parents=True, exist_ok=True)
+        (clone / path).write_bytes(data)
+        session.dirty["ios"][path] = "M"
+    for path in dirty_extra:
+        session.dirty["ios"][path] = "M"
+    return session, pipe
+
+
+def test_snapshot_hashes_in_chunks_and_gives_the_same_digest_as_before(env, monkeypatch):
+    import hashlib
+    big = bytes(range(256)) * 20_000                         # 5 MB: more than one chunk
+    session, pipe = _snapshot_of(env, {"A.swift": b"let a = 1\n", "big.bin": big}, dirty_extra=["gone.swift"])
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(AssertionError("read whole")))
+    snap = asyncio.run(pipe._snapshot("ios"))
+    assert snap["A.swift"] == (" M", hashlib.sha256(b"let a = 1\n").hexdigest())
+    assert snap["big.bin"] == (" M", hashlib.sha256(big).hexdigest())
+    assert snap["gone.swift"] == (" M", "absent")             # in the status, not on disk: as before
+
+
+def test_snapshot_skips_the_propagation_artifacts(env, monkeypatch):
+    from kmp_sdk import orchestrator
+    framework = "Packages/KMPTemplate/shared.xcframework/ios-arm64/shared.framework/shared"
+    rev = "Packages/KMPTemplate/.shared-rev"
+    session, pipe = _snapshot_of(env, {"A.swift": b"x", framework: b"binary", rev: b"rev"})
+    hashed = []
+    real = orchestrator.file_sha256
+    monkeypatch.setattr(orchestrator, "file_sha256", lambda file: hashed.append(file.name) or real(file))
+    snap = asyncio.run(pipe._snapshot("ios"))
+    assert set(snap) == {"A.swift"} and hashed == ["A.swift"]      # the big binary is not even opened
+    # the other roles have no such artifacts: a file named alike there is a real change
+    session.dirty["android"][rev] = "M"
+    (session.root / config.CLONE_DIRS["android"] / rev).parent.mkdir(parents=True, exist_ok=True)
+    (session.root / config.CLONE_DIRS["android"] / rev).write_text("x")
+    assert rev in asyncio.run(pipe._snapshot("android"))
+
+
+def test_snapshot_does_not_block_the_event_loop(env, monkeypatch):
+    import threading
+    import time
+
+    from kmp_sdk import orchestrator
+    session, pipe = _snapshot_of(env, {"A.swift": b"x"})
+    threads = []
+
+    def slow(file):
+        threads.append(threading.current_thread())
+        time.sleep(0.3)                                       # a big file being read
+        return "digest"
+    monkeypatch.setattr(orchestrator, "file_sha256", slow)
+
+    async def main():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)                     # another agent, waiting for its turn on the loop
+                ticks += 1
+        task = asyncio.create_task(ticker())
+        snap = await pipe._snapshot("ios")
+        task.cancel()
+        return snap, ticks
+    snap, ticks = asyncio.run(main())
+    assert snap == {"A.swift": (" M", "digest")}
+    assert threads and all(t is not threading.main_thread() for t in threads)
+    assert ticks >= 10                                        # the loop kept running during the 0.3 s of hashing
