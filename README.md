@@ -115,6 +115,8 @@ then says `interrupted`). Stop reasons, the partial-commit case and recovery aft
 [docs/pipeline.md](docs/pipeline.md). Limits of one agent run (timeout, budget) and how to change them:
 [docs/agents.md](docs/agents.md).
 
+`KMP_SDK_ROOT` overrides the repository root (where `prompts/`, `runs/`, `logs/` and the five clones are) when `kmp-sdk` is not run from this checkout.
+
 Tests (no Xcode, Gradle, Maven, npm or cloned projects needed): `uv run pytest` runs the tests of `kmp_sdk` (`tests/`) and
 of `kmp_mcp` (`tests_mcp/`, the MCP server's own tests). `tests_mcp/test_wheel.py` builds the wheel and installs it into a
 temporary environment, so it needs network access for the dependencies (about a minute).
