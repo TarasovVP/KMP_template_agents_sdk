@@ -6,8 +6,8 @@ web `2244465`) and ran once. v1 = Claude Code agents with Bash + hooks, v2 = the
 v3 = this repository: the orchestrator is Python code on the Claude Agent SDK, the LLM only plans and edits, and each
 agent has its own `kmp-mcp --role` server.
 
-**v3 was measured on the code in this repository** (commit `01413e0`, "Fix documentation"; the commits after it change
-only documentation). Data: `runs/20261220-102654/run.json` and `report.json`, branch `bench/os-version-2` in the five clones.
+**v3 was measured on commit `01413e0`.** Later commits moved the MCP server into this repository and added robustness
+fixes; none of them changes the steps of a run without failures. Data: `runs/20261220-102654/run.json` and `report.json`, branch `bench/os-version-2` in the five clones.
 
 **The v3 run's environment.** `~/.gradle/caches` had been deleted by something outside this repository (cause not found; an
 earlier attempt, `runs/excluded/20261220-100545`, stopped as `blocked` because Gradle's cache was gone and is excluded).
