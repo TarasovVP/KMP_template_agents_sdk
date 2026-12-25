@@ -24,7 +24,8 @@ ROLE_TOOLS = {
 
 ROLES = tuple(ROLE_TOOLS)
 # One server for the whole team (v2): every tool, every repository. It cannot tell its callers apart, so who gets
-# which tool is decided by the 'tools:' list of each agent file (tests/test_agents.py keeps those equal to ROLE_TOOLS).
+# which tool is decided by the 'tools:' list of each agent file. Those files are not part of this repository, and
+# nothing here checks them against ROLE_TOOLS; kmp_sdk starts one server per role instead.
 ALL = "all"
 SERVER_ROLES = ROLES + (ALL,)
 
