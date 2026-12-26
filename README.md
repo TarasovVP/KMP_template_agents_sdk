@@ -126,8 +126,8 @@ not part of this repository), and `test_wrappers.py` and `test_smoke.py` only ha
 ## Results
 
 The OS-version task (the v1/v2 benchmark task), from the same start commits, one run per version. v3 was measured on commit
-`01413e0`. Later commits moved the MCP server into this repository and added robustness fixes; none of them changes the
-steps of a run without failures.
+`01413e0`. Later commits moved the MCP server into this repository, added robustness fixes and removed two conflicting
+lines from the agent prompts; none of them changes the steps of a run without failures.
 
 | | v1 | v2 | v3 |
 |---|---|---|---|
