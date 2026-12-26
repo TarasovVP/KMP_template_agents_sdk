@@ -19,8 +19,6 @@ You deliver the report as structured output with the fields `status` (`done` or 
 
 Do not retell how the work went. The items, in this order:
 
-STATUS: done | partial | failed
-FILES_CHANGED: list of paths
 VERIFIED_BY: tool call and result (or "not verified" and why)
 CONTRACT: which shared symbols were changed or added; for each of the four exports (JS, Swift, Java, Android) - verified or not, and by what
 RISKS: list

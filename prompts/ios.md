@@ -18,8 +18,6 @@ You deliver the report as structured output with the fields `status` (`done` or 
 
 Do not retell how the work went. The items, in this order:
 
-STATUS: done | partial | failed
-FILES_CHANGED: list of paths
 VERIFIED_BY: tool call and result (or "not verified" and why)
 CONTRACT: which shared symbols it relies on
 RISKS: list
