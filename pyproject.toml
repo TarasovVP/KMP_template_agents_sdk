@@ -24,4 +24,4 @@ dev = ["pytest>=9.2"]
 packages = ["src/kmp_sdk", "src/kmp_mcp"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "tests_mcp"]
+testpaths = ["tests"]

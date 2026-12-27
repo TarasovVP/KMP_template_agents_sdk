@@ -117,8 +117,8 @@ then says `interrupted`). Stop reasons, the partial-commit case and recovery aft
 
 `KMP_SDK_ROOT` overrides the repository root (where `prompts/`, `runs/`, `logs/` and the five clones are) when `kmp-sdk` is not run from this checkout.
 
-Tests (no Xcode, Gradle, Maven, npm or cloned projects needed): `uv run pytest` runs the tests of `kmp_sdk` (`tests/`) and
-of `kmp_mcp` (`tests_mcp/`, the MCP server's own tests). `tests_mcp/test_wheel.py` builds the wheel and installs it into a
+Tests (no Xcode, Gradle, Maven, npm or cloned projects needed): `uv run pytest` runs the tests of `kmp_sdk` (`tests/sdk/`) and
+of `kmp_mcp` (`tests/mcp/`, the MCP server's own tests). `tests/mcp/test_wheel.py` builds the wheel and installs it into a
 temporary environment, so it needs network access for the dependencies (about a minute).
 Of the MCP repository's tests, those of its own agent files and shell wrappers are not included (they test files that are
 not part of this repository), and `test_wrappers.py` and `test_smoke.py` only had their path to the scripts changed.

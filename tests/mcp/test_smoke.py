@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-SMOKE = Path(__file__).resolve().parent.parent / "src" / "kmp_mcp" / "scripts" / "smoke"
+SMOKE = Path(__file__).resolve().parents[2] / "src" / "kmp_mcp" / "scripts" / "smoke"
 
 
 def run(argv, root, path_prefix=None, extra_env=None):

@@ -34,7 +34,7 @@ second wall). It resolves the path physically (symlinks and `..`) from the agent
 denies it if it is outside the role's own clone, or inside any `.git` directory. `.git` is recognised
 case-insensitively (`.GIT/config` is the real `.git/config` on a macOS volume) and by `samefile` against the real directory. The denial text tells the agent to
 describe the needed edit in `notes` and to report `blocked`. The same rule as v2's `guard-paths.sh`, written in Python
-and tested in [tests/test_agents.py](../tests/test_agents.py). It covers edits only; Read is not limited.
+and tested in [tests/sdk/test_agents.py](../tests/sdk/test_agents.py). It covers edits only; Read is not limited.
 
 ## Settings isolation
 
